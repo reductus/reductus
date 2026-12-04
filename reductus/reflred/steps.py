@@ -206,9 +206,11 @@ def monitor_dead_time(data, dead_time, nonparalyzing=0.0, paralyzing=0.0):
                                 tau_P=dead_time.tau_P)
     elif data.monitor.deadtime is not None and np.isfinite(data.monitor.deadtime).all():
         try:
+            # length 2
             tau_NP, tau_P = data.monitor.deadtime
         except Exception:
-            tau_NP, tau_P = data.monitor.deadtime, 0.0
+            # length 1 or scalar
+            tau_NP, tau_P = np.asarray(data.monitor.deadtime).item(), 0.0
         apply_monitor_dead_time(data, tau_NP=tau_NP, tau_P=tau_P)
     else:
         pass  # no deadtime correction parameters available.
@@ -255,9 +257,11 @@ def detector_dead_time(data, dead_time, nonparalyzing=0.0, paralyzing=0.0):
                                  tau_P=dead_time.tau_P)
     elif data.detector.deadtime is not None and not np.all(np.isnan(data.detector.deadtime)):
         try:
+            # length 2
             tau_NP, tau_P = data.detector.deadtime
         except Exception:
-            tau_NP, tau_P = data.detector.deadtime, 0.0
+            # length 1 or scalar
+            tau_NP, tau_P = np.asarray(data.detector.deadtime).item(), 0.0
         data.detector = copy(data.detector)
         apply_detector_dead_time(data, tau_NP=tau_NP, tau_P=tau_P)
     else:
@@ -1379,7 +1383,7 @@ def smooth_slits(datasets, degree=1, span=2, dx=0.01):
 
 
 @module
-def abinitio_footprint(data, Io=1., width=None, offset=0.):
+def abinitio_footprint(data, Io=1., width=None, offset=0., use_detector_angle=False):
     """
     Apply an *ab initio* footprint correction to the data.
 
@@ -1405,16 +1409,20 @@ def abinitio_footprint(data, Io=1., width=None, offset=0.):
     offset (float:mm) : offset of the center of rotation of the sample in
     the direction of the beam, toward the detector.
 
+    use_detector_angle (bool) : use detector_angle/2.0 instead of sample angle
+    for footprint calculation.  Useful for background scans.
+
     **Returns**
 
     outputs (refldata): footprint-corrected data
 
     2016-09-02 Paul Kienzle
+    2026-09-16 Brian Maranville add use_detector_angle
     """
     from .footprint import apply_abinitio_footprint
 
     data = copy(data)
-    apply_abinitio_footprint(data, Io, width, offset)
+    apply_abinitio_footprint(data, Io, width, offset, use_detector_angle=use_detector_angle)
     return data
 
 @module

@@ -4,18 +4,15 @@ VSANS data loader
 
 Load VSANS NeXus file into :mod:`vsansred.vsansdata` data structure.
 """
-import io
-from zipfile import ZipFile, is_zipfile
 from collections import OrderedDict
 import datetime
 import h5py
 import numpy as np
 
-from reductus.dataflow.lib import hzf_readonly_stripped as hzf
 from reductus.dataflow.lib import unit
 from reductus.dataflow.lib.h5_open import h5_open_zip
 
-from .vsansdata import VSansData, RawVSANSData, _s, _b
+from .vsansdata import RawVSANSData
 
 metadata_lookup = OrderedDict([
     #"det.dis", "DAS_logs/detectorPosition/softPosition",
@@ -53,6 +50,8 @@ metadata_lookup = OrderedDict([
     ("run.rtime", "control/count_time"),
     ("run.moncnt", "control/monitor_counts"),
     ("run.atten", "instrument/attenuator/num_atten_dropped"),
+    ("run.attenuatortable", "instrument/attenuator/index_table"),
+    ("run.attenuatortableerrors", ("instrument/attenuator/index_error_table", "DAS_logs/attenuator/index_error_table")),
     ("analysis.groupid", "DAS_logs/trajectoryData/groupid"),
     ("run.configuration", "DAS_logs/configuration/key"),
     ("sample.thk", "DAS_logs/sample/thickness"),
@@ -60,7 +59,7 @@ metadata_lookup = OrderedDict([
     ("sample.temp", "DAS_logs/temp/primaryNode/average_value"),
     ("sample_des.temp", "DAS_logs/temp/desiredPrimaryNode"),
     ("resolution.ap1", "DAS_logs/geometry/sourceAperture"),
-    ("resolution.ap2", "instrument/sample_aperture/size"),
+    ("resolution.ap2", ("DAS_logs/geometry/externalSampleAperture","instrument/sample_aperture/size")),
     ("resolution.ap12dis", "instrument/source_aperture/distance"),
     ("resolution.guide", "DAS_logs/guide/guide"),
     ("sample.position", "instrument/sample_aperture/distance"),
@@ -112,13 +111,21 @@ unit_specifiers = {
     "det.pixeloffsety": "cm",
     "sample.thk": "cm",
     "resolution.ap1": "cm",
-    "resolution.ap2": "cm"
+    "resolution.ap2": "cm",
+    "resolution.ap12dis": "cm",
+    "f_det.beamx" : "cm",
+    "f_det.beamy" : "cm",
+    "f_det.dis" : "cm",
+    "m_det.beamx" : "cm",
+    "m_det.beamy" : "cm",
+    "m_det.dis" : "cm"
+
 }
 
 def process_sourceAperture(field, units):
     import numpy as np
     def handler(v):
-        if _s(v) == 'OUT':
+        if v == 'OUT':
             return v
         else:
             return float(v.split()[0])
@@ -126,7 +133,7 @@ def process_sourceAperture(field, units):
     value = handle_values(field[()])
     units_from = ""
     v0 = field[0].split()
-    if _s(value[0]) == 'OUT':
+    if value[0] == 'OUT':
         return value
     if len(v0) > 1:
         units_from = v0[1]
@@ -149,46 +156,110 @@ def data_as(field, units):
         value = converter(field[()], units)
         return value
 
-def load_detector(dobj, load_data=True):
+def load_detector(dobj, load_data=True, raw_patches=None):
     # load detector information from a NeXuS group
+
+    if raw_patches is None:
+        raw_patches = {}
+
+    # Get relative HDF5 path (e.g., "entry/instrument/detector_front" or "instrument/detector_front")
+    det_path = dobj.name.lstrip('/')
+
     detector = OrderedDict()
     for k in dobj:
         if not load_data and k == 'data':
             continue
         subobj = dobj[k]
-        detector[k] = OrderedDict(value=subobj[()], attrs=OrderedDict(_toDictItem(subobj.attrs)))
+
+        # Build potential patch path keys
+        patch_key = f"{det_path}/{k}"
+        # Alternative path format without leading entry name (e.g. "instrument/detector_front/distance")
+        short_patch_key = patch_key.split('/', 1)[-1] if '/' in det_path else patch_key
+
+        # Check raw_patches first; fall back to raw HDF5 read if not patched
+        if patch_key in raw_patches:
+            val = raw_patches[patch_key]
+        elif short_patch_key in raw_patches:
+            val = raw_patches[short_patch_key]
+        else:
+            val = subobj[()]
+
+        detector[k] = OrderedDict(value=val, attrs=OrderedDict(_toDictItem(subobj.attrs)))
         if hasattr(subobj, 'shape'):
             detector[k]['attrs']['shape'] = subobj.shape
         if hasattr(subobj, 'dtype'):
             detector[k]['attrs']['dtype'] = subobj.dtype.name
     return detector
 
-def load_metadata(entry, multiplicity=1, i=1, metadata_lookup=metadata_lookup, unit_specifiers=unit_specifiers):
+def load_metadata(
+        entry: h5py.Group,
+        multiplicity: int = 1,
+        i: int = 0,
+        metadata_lookup_table: dict[str, tuple[str] | str] = metadata_lookup,
+        unit_specifiers_table: dict[str, str] = unit_specifiers,
+        raw_patches: dict = None
+):
+    """
+    Find all metadata in an HDF5 group/entry using metadata_lookup for the potential locations and its local key.
+
+    :param entry: An HDF5 entry as loaded by h5py. This can be any level, so long as the metadata map is relative.
+    :param multiplicity: Look for metadata values of length multiplicity and convert them to scalar values.
+    :param i: The array index to look for scalar quantities that are in arrays.
+    :param metadata_lookup_table: A dictionary mapping local metadata keys to a tuple of potential HDF5 locations.
+    :param unit_specifiers_table: A dictionary mapping local metadata keys to units the value should scale to.
+    :param raw_patches: A dictionary of metadata to manually patch as input
+    """
+
+    if raw_patches is None:
+        raw_patches = {}
+
     metadata = OrderedDict()
-    for mkey in metadata_lookup:
-        field = entry.get(metadata_lookup[mkey], None)
-        if field is not None:
-            if mkey in unit_specifiers:
-                field = data_as(field, unit_specifiers[mkey])
-            else:
-                field = field[()]
-            if field.dtype.kind == 'f':
-                field = field.astype("float")
-            elif field.dtype.kind == 'i':
-                field = field.astype("int")
-        
-            if len(field) == multiplicity:
-                metadata[mkey] = field[i]
-            else:
+    for mkey, locales in metadata_lookup_table.items():
+        # As the location changes in the raw data, the locales change. Step through all.
+        if not isinstance(locales, tuple):
+            locales = (locales,)
+        for locale in locales:
+
+            clean_locale = locale.lstrip('/')
+            if clean_locale in raw_patches:
+                metadata[mkey] = raw_patches[clean_locale]
+                break
+
+            field = entry.get(locale, None)
+            if field is not None:
+                if mkey in unit_specifiers_table:
+                    field = data_as(field, unit_specifiers_table[mkey])
+                else:
+                    field = field[()]
+
+                if len(field) == multiplicity:
+                    field = field[i]
+
+                if field.dtype.kind == 'f':
+                    field = field.astype("float")
+                elif field.dtype.kind == 'i':
+                    field = field.astype("int")
+                elif field.dtype.kind == 'b' or isinstance(field, np.bytes_):
+                    field = field.decode("utf-8")
+
                 metadata[mkey] = field
-        else:
-            metadata[mkey] = field
+                # Break out of inner loop when a value is assigned
+                break
+            else:
+                metadata[mkey] = metadata.get(mkey, None)
     return metadata
 
-def readVSANSNexuz(input_file, file_obj=None, metadata_lookup=metadata_lookup, load_data=True):
+def readVSANSNexuz(input_file, file_obj=None, metadata_lookup=metadata_lookup, load_data=True, raw_patches=None):
     """
     Load all entries from the NeXus file into sans data sets.
     """
+
+    if raw_patches is None:
+        raw_patches = {}
+    elif isinstance(raw_patches, (str, list, tuple)):
+        raw_patches = _parse_raw_patches(raw_patches)
+
+
     datasets = []
     file = h5_open_zip(input_file, file_obj)
     for entryname, entry in file.items():
@@ -204,13 +275,15 @@ def readVSANSNexuz(input_file, file_obj=None, metadata_lookup=metadata_lookup, l
         
         multiplicity = 1
         for i in range(multiplicity):
-            metadata = load_metadata(entry, multiplicity, i, metadata_lookup=metadata_lookup, unit_specifiers=unit_specifiers)
+            metadata = load_metadata(
+                entry, multiplicity, i, metadata_lookup_table=metadata_lookup, unit_specifiers_table=unit_specifiers, raw_patches=raw_patches
+            )
             #print(metadata)
             detector_keys = [n for n in entry['instrument'] if n.startswith('detector_')]
-            detectors = dict([(k, load_detector(entry['instrument'][k], load_data=load_data)) for k in detector_keys])
+            detectors = dict([(k, load_detector(entry['instrument'][k], load_data=load_data, raw_patches=raw_patches)) for k in detector_keys])
             metadata['entry'] = entryname
             if metadata.get('sample.labl', None) is not None and metadata.get('run.configuration', None) is not None:
-                metadata['sample.description'] = _s(metadata["sample.labl"]).replace(_s(metadata["run.configuration"]), "")
+                metadata['sample.description'] = metadata["sample.labl"].replace(metadata["run.configuration"], "")
             if metadata.get('run.filename', None) is None:
                 metadata['run.filename'] = input_file
             dataset = RawVSANSData(metadata=metadata, detectors=detectors)
@@ -234,3 +307,51 @@ def _toDictItem(obj, convert_bytes=False):
     elif isinstance(obj, bytes) and convert_bytes == True:
         obj = obj.decode()
     return obj
+
+
+def _parse_raw_patches(patches_input):
+    """
+    Converts text (comma-separated or multi-line), dicts, or lists into a
+    typed dictionary for raw HDF5 path overrides.
+    """
+    if not patches_input:
+        return {}
+    if isinstance(patches_input, dict):
+        return {k.lstrip('/'): v for k, v in patches_input.items()}
+
+    patches = {}
+
+    # Standardize string inputs by splitting on both newlines and commas
+    if isinstance(patches_input, str):
+        # Replace newlines with commas so we can handle both cleanly
+        normalized_str = patches_input.replace('\n', ',')
+        lines = [item for item in normalized_str.split(',') if item.strip()]
+    else:
+        lines = patches_input
+
+    for line in lines:
+        if isinstance(line, (list, tuple)) and len(line) == 2:
+            k, v = line
+        elif isinstance(line, str) and (':' in line or '=' in line):
+            delimiter = ':' if ':' in line else '='
+            k, v = line.split(delimiter, 1)
+        else:
+            continue
+
+        key = str(k).strip().lstrip('/')
+        val = str(v).strip()
+
+        # Type conversion (booleans, floats, ints)
+        if val.lower() == 'true':
+            val = True
+        elif val.lower() == 'false':
+            val = False
+        else:
+            try:
+                val = float(val) if ('.' in val or 'e' in val.lower()) else int(val)
+            except ValueError:
+                pass
+
+        patches[key] = val
+
+    return patches

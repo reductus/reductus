@@ -1,17 +1,18 @@
 "use strict";
 // SIDE-EFFECTS ONLY FOR NOW...
-import { extend } from './libraries.js';
-import { Split } from './libraries.js';
-import { zip } from './libraries.js';
+import { createApp } from 'vue';
+import Split from 'split.js';
+import { emitter } from './bus.js';
 import { editor } from './editor.js';
-import { server_api } from './server_api/api_msgpack.js';
+import { server_api } from 'server_api';
 import { filebrowser } from './filebrowser.js';
 import { plotter } from './plot.js';
-import { fieldUI } from './ui_components/fields_panel.js';
+import { FieldsPanel } from './ui_components/fields_panel.js';
 import { vueMenu } from './menu.js';
 import { export_dialog } from './ui_components/export_dialog.js';
+import { startup_banner_dialog } from './ui_components/startup_banner_dialog.js';
 import { reload } from './reload.js';
-import { app_header } from './app_header.js';
+import { headerComponent } from './app_header.js';
 
 export const app = {}; // put state here.
 
@@ -30,16 +31,6 @@ var statusline_log = function (message) {
 }
 
 app.statusline_log = statusline_log;
-
-function getUrlVars() {
-  var vars = [], hash;
-  var hashes = window.location.href.slice(window.location.href.indexOf('?') + 1).split('&');
-  for (var i = 0; i < hashes.length; i++) {
-    hash = hashes[i].split('=');
-    vars.push(hash);
-  }
-  return vars;
-}
 
 app.callbacks = {};
 app.callbacks.resize_center = function () { };
@@ -85,28 +76,60 @@ window.onpopstate = async function (e) {
   // called by load on Safari with null state, so be sure to skip it.
   //if (e.state) {
   let datasources = app._datasources || {};
-  let url_vars = getUrlVars();
+  // Parse the query string safely
+  let url_vars = new URLSearchParams(window.location.search);
+  // Read parameters from the hash fragment
+  let hash_vars = new URLSearchParams(window.location.hash.substring(1));
+
   let source = (datasources[0] || {}).name;
   let start_path = "";
   let instrument = app._instruments[0];
 
-  url_vars.forEach(function (v, i) {
-    if (v[0] == 'pathlist' && v[1] && v[1].length) {
-      start_path = v[1];
-    }
-    else if (v[0] == 'source' && v[1]) {
-      source = v[1];
-    }
-    else if (v[0] == 'instrument' && v[1]) {
-      instrument = v[1];
-    }
-  })
+  // Extract standard parameters
+  if (url_vars.has('instrument')) {
+    instrument = url_vars.get('instrument');
+  }
+  if (url_vars.has('source')) {
+    source = url_vars.get('source');
+  }
+  if (url_vars.has('pathlist') && url_vars.get('pathlist').length > 0) {
+    start_path = url_vars.get('pathlist');
+  }
+
+  let template_param = hash_vars.get('template');
+  let active_node = hash_vars.has('node') ? parseInt(hash_vars.get('node'), 10) : null;
+  let active_terminal = hash_vars.get('terminal');
 
   app.current_instrument = instrument;
   await editor.switch_instrument(instrument);
   editor.load_stashes();
 
-  add_datasource(source, start_path);
+  // Clear any existing datasources from the file browser UI
+  app.filebrowser_instance.datasources.splice(0, app.filebrowser_instance.datasources.length);
+
+  // If a template is provided in the URL, decode, parse, and load it
+  if (template_param) {
+    try {
+      // let decoded_template = decodeURIComponent(template_param);
+      let template_obj = JSON.parse(template_param);
+
+      // Pass the node and terminal into the loader
+      editor.load_template(template_obj, active_node, active_terminal, instrument);
+
+      // Clean up the URL to remove the hash
+      let clean_url = new URL(window.location.href);
+      clean_url.hash = ""; 
+      window.history.replaceState({}, "", clean_url.href);
+
+    } catch (err) {
+      console.error("Failed to parse template from URL parameter:", err);
+      add_datasource(source, start_path); // Fallback on error
+    }
+  } else {
+    // No template in URL: load the default or URL-specified single source
+    console.log("adding datasource:", source, " at path:", start_path);
+    add_datasource(source, start_path);
+  }
 }
 
 function add_datasource(sourcename, start_path_in="") {
@@ -119,10 +142,10 @@ function add_datasource(sourcename, start_path_in="") {
     start_path = datasource.start_path;
   }
   let pathlist = start_path.split("/");
-  filebrowser.addDataSource(sourcename, pathlist);
+  app.filebrowser_instance.addDataSource(sourcename, pathlist);
 }
 
-window.onload = async function () {
+async function initialize_app() {
   window.app = app;
   app.download = create_downloader();
   window.editor = editor;
@@ -142,7 +165,7 @@ window.onload = async function () {
   app.hide_fields = function() {
     // idempotent
     if (this.stored_layout_sizes == null) {
-      fieldUI.instance.visible = false;
+      fieldUI.visible = false;
       this.stored_layout_sizes = this.layout.getSizes();
       this.layout.collapse(2);
     }
@@ -151,7 +174,7 @@ window.onload = async function () {
     if (this.stored_layout_sizes) {
       this.layout.setSizes(this.stored_layout_sizes);
       this.stored_layout_sizes = null;
-      fieldUI.instance.visible = true;
+      fieldUI.visible = true;
     }
   }
   //$("#menu").menu({width: '200px;', position: {my: "left top", at: "left+15 bottom"}});
@@ -173,21 +196,46 @@ window.onload = async function () {
     let box_height = bbox.y + bbox.height + border;
     let bpercent = box_height / full_height * 100.0;
     let tpercent = 100.0 - bpercent;
-    app.vertical_layout.setSizes([tpercent, bpercent])
+    app.vertical_layout.setSizes([tpercent, bpercent]);
   }
 
-  await editor.create_instance("template_editor");
-  app_header.create_instance("app_header");
-  app_header.instance.$on("toggle-menu", () => {
+  await editor.create_instance("bottom_panel", emitter);
+  const app_header = createApp(headerComponent, { emitter: emitter }).mount(document.getElementById("app_header"));
+  console.log("app_header instance: ", app_header, app_header.$el);
+  // Show init progress dialog on app start
+  app_header.show_init_progress();
+  emitter.on("toggle-menu", (payload) => {
     vueMenu.instance.showNavigation = !vueMenu.instance.showNavigation
   });
 
-  await server_api.__init__(app_header.instance.init_progress);
+  // Wire up app_header events
+  emitter.on("app_header.reset_progress", () => {
+    app_header.calculation_progress.done = 0;
+  });
+  emitter.on("app_header.show_calculation_progress", ({ total }) => {
+    app_header.show_calculation_progress(total);
+  });
+  emitter.on("app_header.update_progress", ({ done, total }) => {
+    app_header.calculation_progress.done = done;
+    app_header.calculation_progress.total = total;
+  });
+  emitter.on("app_header.close_calculation_progress", () => {
+    app_header.close_calculation_progress();
+  });
+  emitter.on("app_header.show_snackbar", ({message, duration}) => {
+    app_header.show_snackbar(message, duration);
+  });
+
+  await server_api.__init__(app_header);
   //app_header.instance.init_progress.visible = false;
   server_api.exception_handler = api_exception_handler;
   app.server_api = server_api;
 
-  filebrowser.create_instance("filebrowser");
+  const filebrowser_instance = createApp(filebrowser, {
+    emitter: emitter
+  }).mount(document.getElementById("filebrowser"));
+  app.filebrowser_instance = filebrowser_instance;
+  
   const filebrowser_actions = {
     remove_stash(stashname) {
       editor.remove_stash(stashname);
@@ -199,33 +247,47 @@ window.onload = async function () {
       editor.compare_stashed(stashnames);
     }
   }
-  filebrowser.instance.$on("action", function (name, argument) {
-    filebrowser_actions[name](argument);
+  emitter.on("filebrowser.action", ({ name, argument }) => {
+    if (filebrowser_actions[name]) {
+      filebrowser_actions[name](argument);
+    }
   });
-  plotter.create_instance("plotdiv");
-  plotter.instance.$on("action", function(name, argument) {
+
+  plotter.create_instance("centerpane", emitter);
+  emitter.on("plotter.action", ({ name, argument }) => {
     // there's only one action from plotter... export:
-    editor.export_data();
-  })
-  app.plot_instance = plotter.instance;
-  fieldUI.create_instance("fieldsdiv");
-  const fieldUI_actions = {
-    accept_button() { editor.advance_to_output() },
-    update() { editor.update_completions() },
-    clear() { editor.module_clicked_single() },
-    fileinfo_update({value, no_terminal_selected}) { filebrowser.fileinfoUpdate(value, no_terminal_selected) }
-  };
-  fieldUI.instance.$on("action", function(name, argument) {
-    fieldUI_actions[name](argument);
+    if (name === 'export_data') {
+      editor.export_data();
+    }
   });
-  vueMenu.create_instance("vue_menu", {enable_uploads: typeof ENABLE_UPLOADS !== 'undefined' && ENABLE_UPLOADS });
+  app.plot_instance = plotter.instance;
+
+  const fieldUI = createApp(FieldsPanel, { emitter: emitter }).mount(document.getElementById("east_panel"));
+  emitter.on("fields.fileinfo_update", ({value, no_terminal_selected}) => {
+    filebrowser_instance.fileinfoUpdate(value, no_terminal_selected);
+  });
+  emitter.on("fields.update", () => {
+    editor.update_completions();
+  });
+  emitter.on("fields.clear", () => {
+    editor.module_clicked_single();
+  });
+  emitter.on("fields.accept_button", () => {
+    editor.advance_to_output();
+  });
+  emitter.on("editor.calculate_single", (payload) => {
+    fieldUI.set_calculator_single(payload);
+  });
+  
+  vueMenu.create_instance("vue_menu", {enable_uploads: typeof ENABLE_UPLOADS !== 'undefined' && ENABLE_UPLOADS }, emitter);
   app.settings = vueMenu.instance.settings;
+  startup_banner_dialog.create_instance("startup_banner_dialog");
   const menu_actions = {
     new_template() {
       var empty_template = { modules: [], wires: [] };
       editor.edit_template(empty_template)
     },
-    edit_template() { editor.instance.menu.help_visible = true },
+    edit_template() { editor.instance.show_help() },
     download_template() {
       let filename = prompt("Save template as:", "template.json");
       if (filename != null) {
@@ -240,11 +302,11 @@ window.onload = async function () {
     async upload_datafiles(files) {
       await server_api.upload_datafiles(files);
       notify(`Uploaded: ${files.length} files`);
-      filebrowser.instance.refreshAll();
+      app.filebrowser_instance.refreshAll();
     },
     load_predefined(template_id) {
       let instrument_id = editor._instrument_id;
-      let template_copy = extend(true, {}, editor._instrument_def.templates[template_id]);
+      const template_copy = structuredClone(editor._instrument_def.templates[template_id]);
       editor.load_template(template_copy, null, null, instrument_id);
       // Remember this choice, to be used on next instrument switch:
       try {
@@ -256,8 +318,8 @@ window.onload = async function () {
     stash_data() { editor.stash_data() },
     set_categories(new_categories) {
       editor.instruments[editor._instrument_id].categories = new_categories;
-      console.log(filebrowser.instance);
-      filebrowser.instance.refreshAll();
+      console.log(app.filebrowser_instance);
+      app.filebrowser_instance.refreshAll();
     },
     export_data() { editor.export_data() },
     add_datasource,
@@ -266,10 +328,12 @@ window.onload = async function () {
       editor.switch_instrument(instrument_id);
     }
   }
-  vueMenu.instance.$on("action", function (name, argument) {
-    menu_actions[name](argument);
-  })
-  export_dialog.create_instance();
+  emitter.on("vue_menu.action", ({ name, argument }) => {
+    if (menu_actions[name]) {
+      menu_actions[name](argument);
+    }
+  });
+  export_dialog.create_instance(emitter);
 
 
   // set up the communication between these panels:
@@ -283,6 +347,13 @@ window.onload = async function () {
     return datasources
   }
 
+  async function get_startup_banner() {
+    let banner = await server_api.get_startup_banner();
+    if (banner && banner.message) {
+      startup_banner_dialog.instance.open(banner);
+    }
+    return banner;
+  }
 
   async function list_instruments() {
     let instruments = await server_api.list_instruments();
@@ -363,7 +434,7 @@ window.onload = async function () {
       var notification = new Notification(message);
       notification.onclick = function (event) {
         event.preventDefault();
-        app_header.instance.show_api_error(longmessage);
+        app_header.show_api_error(longmessage);
       }
       setTimeout(notification.close.bind(notification), 5000);
     }
@@ -376,7 +447,7 @@ window.onload = async function () {
           var notification = new Notification(message);
           notification.onclick = function (event) {
             event.preventDefault();
-            app_header.instance.show_api_error(longmessage);
+            app_header.show_api_error(longmessage);
           }
           setTimeout(notification.close.bind(notification), 5000);
         }
@@ -387,7 +458,10 @@ window.onload = async function () {
     // want to be respectful there is no need to bother them any more.
   }
 
+  await get_startup_banner();
   await list_instruments();
   await list_datasources();
   window.onpopstate();
 }
+
+initialize_app();

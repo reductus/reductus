@@ -1,6 +1,6 @@
 import { DataSource } from './datasource.js';
 
-let template = `
+const template = /*html*/`
 <div class="sourcelist">
   <div><button id="refresh_all" @click="refreshAll">refresh all</button></div>
   <div style="position: relative">
@@ -24,13 +24,16 @@ let template = `
 export const SourceList = {
   name: "source-list",
   components: { DataSource },
-  props: ["datasources", "blocked"],
+  props: {
+    datasources: Array,
+    blocked: Boolean
+  },
   methods: {
     pathChange(source, new_pathlist, index) {
       this.$emit("pathChange", source, new_pathlist, index);
     },
     remove(index) {
-      this.$delete(this.datasources, index);
+      this.datasources.splice(index, 1);
     },
     refresh(index) {
       let s = this.datasources[index];
@@ -38,9 +41,6 @@ export const SourceList = {
     },
     refreshAll() {
       this.datasources.forEach((d,i) => this.refresh(i));
-    },
-    set_treedata(index, treedata) {
-      this.$refs.sources[index].set_treedata(treedata);
     },
     get_checked() {
       return this.$refs.sources.map(s => s.get_checked());

@@ -1,4 +1,4 @@
-import {messagepack as msgpack} from '../libraries.js';
+import * as msgpack from 'messagepack';
 const server_api = {};
 export {server_api};
 
@@ -34,10 +34,14 @@ function wrap_hug_msgpack(method_name) {
   return wrapped
 }
   
-var toWrap = ["find_calculated", "get_instrument", "calc_terminal", "list_datasources", "list_instruments", "get_file_metadata"];
+var toWrap = ["find_calculated", "get_instrument", "calc_terminal", "list_datasources", "list_instruments", "get_file_metadata", "get_startup_banner"];
   
 toWrap.forEach(function(method_name) {
   server_api[method_name] = wrap_hug_msgpack(method_name);
 });
   
-server_api.__init__ = async function(init_progress_obj) { init_progress_obj.visible = false; }
+server_api.__init__ = async function(header_instance) { 
+  if (header_instance && header_instance.close_init_progress) {
+    header_instance.close_init_progress();
+  }
+}

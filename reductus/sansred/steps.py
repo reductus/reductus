@@ -5,25 +5,26 @@ SANS reduction steps
 Set of reduction steps for SANS reduction.
 """
 
-from __future__ import print_function
-
-from posixpath import basename, join
+import itertools
+import os
+import pathlib
+from posixpath import basename
 from copy import copy, deepcopy
 from io import BytesIO
 from collections import OrderedDict
 
 import numpy as np
 
+from reductus.dataflow.calc import process_template
+from reductus.dataflow.core import Template
 from reductus.dataflow.lib.uncertainty import Uncertainty
 from reductus.dataflow.lib import uncertainty
 
 from .sansdata import RawSANSData, SansData, Sans1dData, SansIQData, Parameters
-from .sans_vaxformat import readNCNRSensitivity
-
-from reductus.vsansred.steps import _s, _b
 
 ALL_ACTIONS = []
 IGNORE_CORNER_PIXELS = True
+
 
 def cache(action):
     """
@@ -88,25 +89,27 @@ def LoadDIV(filelist=None, variance=0.0001):
     from .sans_vaxformat import readNCNRSensitivity
 
     output = []
-    if filelist is not None:
-        for fileinfo in filelist:
-            path, mtime, entries = fileinfo['path'], fileinfo.get('mtime', None), fileinfo.get('entries', None)
-            name = basename(path)
-            fid = BytesIO(url_get(fileinfo, mtime_check=False))
-            sens_raw = readNCNRSensitivity(fid)
-            sens = SansData(Uncertainty(sens_raw, sens_raw * variance))
-            sens.metadata = OrderedDict([
-                ("run.filename", name),
-                ("analysis.groupid", -1),
-                ("analysis.intent", "DIV"),
-                ("analysis.filepurpose", "Sensitivity"),
-                ("run.experimentScanID", name), 
-                ("sample.description", "PLEX"),
-                ("entry", "entry"),
-                ("sample.labl", "PLEX"),
-                ("run.configuration", "DIV"),
-            ])
-            output.append(sens)
+    if filelist is None:
+        return output
+    for fileinfo in filelist:
+        path, mtime, entries = fileinfo['path'], fileinfo.get('mtime', None), fileinfo.get('entries', None)
+        name = basename(path)
+        fid = BytesIO(url_get(fileinfo, mtime_check=False))
+        sens_raw = readNCNRSensitivity(fid)
+        data = Uncertainty(sens_raw, sens_raw * variance)
+        metadata = OrderedDict([
+            ("run.filename", name),
+            ("analysis.groupid", -1),
+            ("analysis.intent", "DIV"),
+            ("analysis.filepurpose", "Sensitivity"),
+            ("run.experimentScanID", name),
+            ("sample.description", "PLEX"),
+            ("entry", "entry"),
+            ("sample.labl", "PLEX"),
+            ("run.configuration", "DIV"),
+        ])
+        sens = SansData(data=data, metadata=metadata)
+        output.append(sens)
     return output
 
 @cache
@@ -137,21 +140,11 @@ def LoadRawSANS(filelist=None, check_timestamps=True):
         name = basename(path)
         fid = BytesIO(url_get(fileinfo, mtime_check=check_timestamps))
         if name.upper().endswith(".DIV"):
-            sens_raw = readNCNRSensitivity(fid)
-            detectors = [{"detector": {"data": {"value": Uncertainty(sens_raw, sens_raw * 0.0001)}}}]
-            metadata = OrderedDict([
-                ("run.filename", name),
-                ("analysis.groupid", -1),
-                ("analysis.intent", "DIV"),
-                ("analysis.filepurpose", "Sensitivity"),
-                ("run.experimentScanID", name), 
-                ("sample.description", "PLEX"),
-                ("entry", "entry"),
-                ("sample.labl", "PLEX"),
-                ("run.configuration", "DIV"),
-            ])
-            sens = RawSANSData(metadata=metadata, detectors=detectors)
-            entries = [sens]
+            entries = [
+                RawSANSData(metadata=sens.metadata,
+                            detectors={"detector": {"data": {"value": sens.data}}})
+                for sens in LoadDIV([fileinfo])
+            ]
         else:
             entries = readSANSNexuz(name, fid)
         
@@ -185,7 +178,7 @@ def patch(data, patches=None):
 
     key="run.filename"
 
-    master = OrderedDict([(_s(d.metadata[key]), d.metadata) for d in data])
+    master = OrderedDict([(d.metadata[key], d.metadata) for d in data])
     to_apply = JsonPatch(patches)
     to_apply.apply(master, in_place=True)
 
@@ -193,18 +186,20 @@ def patch(data, patches=None):
 
 @cache
 @module
-def autosort(rawdata, subsort="det.des_dis", add_scattering=True):
+def autosort(rawdata, subsort="sample.labl", add_scattering=True, trans_sort="run.configuration"):
     """
     redirects a batch of files to different outputs based on metadata in the files
 
     **Inputs**
 
-    rawdata (raw[]): datafiles with metadata to allow sorting
+    rawdata (sans2d[]): datafiles with metadata to allow sorting
 
     subsort (str): key on which to order subitems within output lists
 
     add_scattering {Add sample scatterings together} (bool): Add sample scatterings, within
     group defined by subsort key
+
+    trans_sort (str): key on which to bundle open beam transmission files within output lists
 
     **Returns**
 
@@ -218,7 +213,12 @@ def autosort(rawdata, subsort="det.des_dis", add_scattering=True):
 
     empty_trans (sans2d[]): Empty Cell Transmission
 
+    open_beam_absolute (sans2d[]): Open Beam Transmission used for absolute scaling calculations
+
+    open_beam_trans (sans2d[]): Open Beam Transmission used for transmission calculations
+
     2019-07-24 Brian Maranville
+    2026-01-30 Jeff Krzywon
     """
 
     sample_scatt = []
@@ -226,22 +226,26 @@ def autosort(rawdata, subsort="det.des_dis", add_scattering=True):
     empty_scatt = []
     sample_trans = []
     empty_trans = []
-
-    print(rawdata)
+    open_trans = []
+    open_beam_trans = []
+    open_beam_absolute = []
 
     for r in rawdata:
-        purpose = _s(r.metadata['analysis.filepurpose'])
-        intent = _s(r.metadata['analysis.intent'])
-        if intent.lower().strip().startswith('blo'):
-            blocked_beam.extend(to_sansdata(r))
-        elif purpose.lower() == 'scattering' and intent.lower() == 'sample':
-            sample_scatt.extend(to_sansdata(r))
-        elif purpose.lower() == 'scattering' and intent.lower().startswith('empty'):
-            empty_scatt.extend(to_sansdata(r))
-        elif purpose.lower() == 'transmission' and intent.lower() == 'sample':
-            sample_trans.extend(to_sansdata(r))
-        elif purpose.lower() == 'transmission' and intent.lower().startswith('empty'):
-            empty_trans.extend(to_sansdata(r))
+        purpose = r.metadata['analysis.filepurpose'].lower().strip()
+        intent = r.metadata['analysis.intent'].lower().strip()
+        description = r.metadata['sample.labl'].lower().strip()
+        if intent.startswith('blo') or (purpose == 'scattering' and 'block' in description):
+            blocked_beam.append(r)
+        elif intent.startswith('open') or (purpose == 'transmission' and 'open' in description):
+            open_trans.append(r)
+        elif purpose == 'scattering' and (intent.startswith('empty') or 'empty' in description):
+            empty_scatt.append(r)
+        elif purpose == 'transmission' and (intent.startswith('empty') or 'empty' in description):
+            empty_trans.append(r)
+        elif purpose == 'scattering' and intent == 'sample':
+            sample_scatt.append(r)
+        elif purpose == 'transmission' and intent == 'sample':
+            sample_trans.append(r)
 
     def keyFunc(l):
         return l.metadata.get(subsort, 0)
@@ -259,7 +263,20 @@ def autosort(rawdata, subsort="det.des_dis", add_scattering=True):
             added_samples[key] = addSimple(added_samples[key])
         sample_scatt = list(added_samples.values())
 
-    return sample_scatt, blocked_beam, empty_scatt, sample_trans, empty_trans
+    scatt_configs = set([
+        sample_i.metadata.get(trans_sort, '').replace('Scatt', '').replace('Trans', '').strip()
+        for sample_i in sample_scatt])
+    trans_configs = set([
+        sample_i.metadata.get(trans_sort, '').replace('Scatt', '').replace('Trans', '').strip()
+        for sample_i in sample_trans])
+    for open in open_trans:
+        sort_val = open.metadata.get(trans_sort, '').replace('Scatt', '').replace('Trans', '').strip()
+        if sort_val in scatt_configs:
+            open_beam_absolute.append(open)
+        if sort_val in trans_configs:
+            open_beam_trans.append(open)
+
+    return sample_scatt, blocked_beam, empty_scatt, sample_trans, empty_trans, open_beam_absolute, open_beam_trans
 
 
 @cache
@@ -307,7 +324,7 @@ def to_sansdata(rawdata, flip=False, transpose=False):
     for i in range(shape[0]):
         subset = areaDetector[i].copy()
         if flip:
-            subset = np.fliplr(subset)
+            subset = subset[:, ::-1]
         if transpose:
             subset = subset.T
         datasets.append(SansData(data=subset, metadata=rawdata.metadata))
@@ -585,7 +602,7 @@ def calculateDQ_IGOR(data, inQ, del_r=None):
     LP = 1.0/( 1.0/L1 + 1.0/L2)
     v_lambda = labmdaWidth**2/6.0
 
-    if 'LENS' in _s(data.metadata['run.guide'].upper()):
+    if 'LENS' in data.metadata['run.guide'].upper():
         # NOTE: this might need adjustment.  Ticket #677 filed in trac to change to:
         # v_b = 0.25*(S1*L2/L1)**2 +0.25*(2/3)*(labmdaWidth)**2*(S2*L2/LP)**2	
         v_b = 0.25*(S1*L2/L1)**2 +0.25*(2/3)*(labmdaWidth/lambda0)**2*(S2*L2/LP)**2		# correction to 2nd term
@@ -595,7 +612,9 @@ def calculateDQ_IGOR(data, inQ, del_r=None):
     v_d = (DDet/2.3548)**2 + del_r**2/12.0	# the 2.3548 is a conversion from FWHM->Gauss, see https://mathworld.wolfram.com/GaussianFunction.html
     vz = vz_1 / lambda0
     yg = 0.5*G*L2*(L1+L2)/vz**2
-    v_g = 2.0*(2.0*yg**2*v_lambda)					# factor of 2 correction, B. Hammouda, 2007
+    # IGOR getResolution: the 2007 factor-of-2 correction (B. Hammouda) was
+    # removed in 2022 (JGB), so v_g = 2*yg^2*v_lambda
+    v_g = (2.0*yg**2*v_lambda)
 
     r0 = L2*np.tan(2.0*np.arcsin(lambda0*inQ/(4.0*np.pi) ))
     delta = 0.5*(BS_prime - r0)**2/v_d
@@ -631,7 +650,7 @@ def calculateDQ_IGOR(data, inQ, del_r=None):
     QBar = (4.0*np.pi/lambda0)*np.sin(0.5*np.arctan(rm/L2))
     SigmaQ = QBar*np.sqrt(v_r/rmd**2 + v_lambda)
 
-    return QBar, SigmaQ
+    return QBar, SigmaQ, fSubS
 
 def _calculate_Q(X, Y, Z, q0):
     r"""
@@ -652,10 +671,14 @@ def _calculate_Q(X, Y, Z, q0):
             = |q| cos theta sin phi
         q_z = 2 pi/lambda (1 - cos 2theta)
             = 4 pi/lambda sin^2 theta = |q| sin theta
+
+    Matches IGOR (CircSectAve.ipf): theta = 0.5*atan(r/sdd), q = 4 pi/lambda sin(theta).
+    The previous small-angle form (theta = 0.5*r/Z, q = q0*theta) overestimated
+    q by several percent at large r, shifting pixels into the wrong Q bins.
     """
     r = np.sqrt(X**2+Y**2)
-    theta = np.arctan2(r, Z)/2 #remember to convert Z to cm from meters
-    q = q0*np.sin(theta)
+    theta = 0.5 * np.arctan2(r, Z)
+    q = q0 * np.sin(theta)
     phi = np.arctan2(Y, X)
     qx = q*np.cos(theta)*np.cos(phi)
     qy = q*np.cos(theta)*np.sin(phi)
@@ -702,8 +725,8 @@ def PixelsToQ(data, beam_center=[None,None], correct_solid_angle=True):
     xcenter, ycenter = [(dd + 1.0)/2.0 for dd in shape] # = 64.5 for 128x128 array
     sx = data.metadata['det.pixelsizex'] # cm
     sy = data.metadata['det.pixelsizey']
-    sx3 = 1000.0 # constant, = 10000(mm) = 1000 cm; not in the nexus file for some reason.
-    sy3 = 1000.0 # (cm) also not in the nexus file 
+    sx3 = 10000.0
+    sy3 = 10000.0
     # centers of pixels:
     dxbm = sx3*np.tan((x0-xcenter)*sx/sx3)
     dybm = sy3*np.tan((y0-ycenter)*sy/sy3)
@@ -711,7 +734,10 @@ def PixelsToQ(data, beam_center=[None,None], correct_solid_angle=True):
     X = sx3*np.tan((x-xcenter)*sx/sx3) - dxbm # in mm in nexus, but converted by loader
     Y = sy3*np.tan((y-ycenter)*sy/sy3) - dybm
     r, theta, q, phi, qx, qy, qz = _calculate_Q(X, Y, Z, q0)
-    
+
+    # work on a copy: the input may be a cached result shared with other nodes
+    res = data.copy()
+
     if correct_solid_angle:
         """
         rad = sqrt(dtdis2 + xd^2 + yd^2)
@@ -723,8 +749,9 @@ def PixelsToQ(data, beam_center=[None,None], correct_solid_angle=True):
         """
         xx = (np.cos((x-xcenter)*sx/sx3))**2
         yy = (np.cos((y-ycenter)*sy/sy3))**2
-        #data.data.x = data.data.x / (np.cos(theta)**3)
-        data.data.x = data.data.x * xx * yy / (np.cos(2*theta)**3)
+        # cos(2 theta) = sdd/rad, so 1/cos(2 theta)^3 == (rad/sdd)^3 as in IGOR DetCorr.
+        # Scale the uncertainty too (IGOR scales data_err by the same factor).
+        res.data = res.data * (xx * yy / (np.cos(2*theta)**3))
 
     # bin corners:
     X_low = sx3*np.tan((x - 0.5 - xcenter)*sx/sx3) - dxbm # in mm in nexus, but converted by loader
@@ -735,7 +762,6 @@ def PixelsToQ(data, beam_center=[None,None], correct_solid_angle=True):
     r_low, theta_low, q_low, phi_low, qx_low, qy_low, qz_low = _calculate_Q(X_low, Y_low, Z, q0)
     r_high, theta_high, q_high, phi_high, qx_high, qy_high, qz_high = _calculate_Q(X_high, Y_high, Z, q0)
 
-    res = data.copy()
     #Adding res.q
     res.q = q
     res.qx = qx
@@ -864,58 +890,192 @@ def circular_av(data):
 def oversample_2d(input_array, oversampling):
     return np.repeat(np.repeat(input_array, oversampling, 0), oversampling, 1)
 
+def _circular_average_igor(data, mask, bin_width=1):
+    """
+    Direct port of CircularAverageTo1D() / IncrementPixel() from IGOR
+    CircSectAve.ipf (circular average only).
+
+    Annuli are uniform in real-space radius on the detector (width
+    bin_width * pixel size), not uniform in Q.  Pixels within rcentr = 100 mm
+    of the beam center are split into 3x3 sub-pixels, all others are kept
+    whole.  Errors are the standard error of the mean of the pixel values in
+    each annulus, as in IGOR.
+
+    Returns Q, I, sigma_I, ncells, ddr (bin width in cm) and the per-sub-pixel
+    (bin index, weight, pixel index) used, so other pixel quantities can be
+    averaged in the same way.
+    """
+    sx = data.metadata['det.pixelsizex'] # cm
+    sy = data.metadata['det.pixelsizey'] # cm
+    ddr = bin_width * sx                 # annulus width (cm)
+    rcentr = 10.0                        # 100 mm, in cm
+    dtdist = data.Z                      # sample-detector distance (cm)
+    wavelength = data.metadata['resolution.lmda']
+
+    # beam-center-relative pixel positions (non-linear corrected), cm
+    dx = data.X
+    dy = data.Y
+    pix = data.data.x
+    npix = pix.size
+    pixel_index = np.arange(npix).reshape(pix.shape)
+
+    use = mask.astype(bool)
+    r_pix = np.sqrt(dx**2 + dy**2)
+    whole = use & (r_pix > rcentr)
+    split = use & (r_pix <= rcentr)
+
+    # whole pixels: weight 1
+    r_list = [r_pix[whole]]
+    w_list = [np.ones(np.count_nonzero(whole))]
+    p_list = [pixel_index[whole]]
+    # split pixels: 3x3 sub-pixels at offsets (ll - 2)*s/3, weight 1/9
+    for ll in (-1, 0, 1):
+        for kk in (-1, 0, 1):
+            dxx = dx[split] + ll*sx/3.0
+            dyy = dy[split] + kk*sy/3.0
+            r_list.append(np.sqrt(dxx**2 + dyy**2))
+    p_list.extend([pixel_index[split]] * 9)
+    w_list.extend([np.full_like(p_list[-1], 1.0 / 9.0)] * 9)
+    r_sub = np.concatenate(r_list)
+    w_sub = np.concatenate(w_list)
+    p_sub = np.concatenate(p_list)
+
+    # ir = trunc(r/ddr) + 1 in IGOR (1-based); 0-based bin index here
+    bins = np.trunc(r_sub/ddr).astype(int)
+    nq = bins.max() + 1 if bins.size else 0
+
+    vals = pix.ravel()[p_sub]
+    aveint = np.bincount(bins, weights=vals*w_sub, minlength=nq)
+    dsq = np.bincount(bins, weights=vals*vals*w_sub, minlength=nq)
+    ncells = np.bincount(bins, weights=w_sub, minlength=nq)
+
+    large_num = 1.0
+    I = np.zeros(nq)
+    sigave = np.full(nq, large_num)
+    has = ncells > 0
+    I[has] = aveint[has]/ncells[has]
+    many = ncells > 1
+    var = np.zeros(nq)
+    var[many] = dsq[many]/ncells[many] - I[many]**2
+    good = many & (var > 0)
+    sigave[good] = np.sqrt(var[good]/(ncells[good] - 1))
+
+    kk = np.arange(1, nq + 1)
+    rr = (2*kk - 1)*ddr/2.0
+    theta = 0.5*np.arctan(rr/dtdist)
+    Q = (4*np.pi/wavelength)*np.sin(theta)
+
+    return Q, I, sigave, ncells, ddr, (bins, w_sub, p_sub)
+
+
 @nocache
 @module
-def circular_av_new(data, q_min=None, q_max=None, q_step=None, mask_width=3, dQ_method='none'):
+def circular_av_new(data_sets, q_min=None, q_max=None, q_step=None, mask_width=3, dQ_method='none', bin_method='IGOR', bin_width=1):
     """
     Using a circular average, it converts data to 1D (Q vs. I)
 
 
     **Inputs**
 
-    data (sans2d): data in
+    data_sets (sans2d[]): data in
 
-    q_min (float): minimum Q value for binning (defaults to q_step)
+    q_min (float): minimum Q value for binning (defaults to q_step; reductus binning only)
 
-    q_max (float): maxiumum Q value for binning (defaults to max of q values in data)
+    q_max (float): maxiumum Q value for binning (defaults to max of q values in data; reductus binning only)
 
-    q_step (float): step size for Q bins (defaults to minimum qx step)
+    q_step (float): step size for Q bins (defaults to minimum qx step; reductus binning only)
 
     mask_width (int): number of pixels to mask around the perimeter of the detector
 
     dQ_method (opt:none|IGOR|statistical) : method for calculating dQ
 
+    bin_method (opt:IGOR|reductus) : IGOR uses annuli of constant width in detector
+        radius with 3x3 sub-pixels within 100 mm of the beam center and standard error
+        of the mean uncertainties (same as CircSectAve.ipf); reductus uses bins of
+        constant width in Q with 3x3 oversampling of every pixel and propagated uncertainties
+
+    bin_width (int): width of the annuli in pixels (IGOR binning only)
+
     **Returns**
 
-    nominal_output (sans1d): converted to I vs. nominal Q
+    nominal_output (sans1d[]): converted to I vs. nominal Q
 
-    mean_output (sans1d): converted to I vs. mean Q within integrated region
+    mean_output (sans1d[]): converted to I vs. mean Q within integrated region
 
-    output (sansIQ): canonical I vs Q output for sans data.
+    output (sansIQ[]): canonical I vs Q output for sans data.
 
     | 2019-01-01 Brian Maranville
     | 2019-09-05 Adding mask_width as a temporary way to handle basic masking
     | 2019-12-11 Brian Maranville adding dQ_method opts
+    | 2026-10-20 Jeff Krzywon adding IGOR binning, fixed oversampled variance
     """
 
-    # adding simple width-based mask around the perimeter:
-    mask = np.zeros_like(data.q, dtype=bool)
-    mask_width = abs(mask_width)
-    if (mask_width > 0):
-        mask[mask_width:-mask_width, mask_width:-mask_width] = True
-    else:
-        mask[:] = True
+    nominal_output = []
+    mean_output = []
+    canonical_output = []
 
-    # calculate the change in q that corresponds to a change in pixel of 1
-    if data.qx is None:
-        raise ValueError("Q is not defined - convert pixels to Q first")
+    for data in data_sets:
+        # adding simple width-based mask around the perimeter:
+        mask = np.zeros_like(data.q, dtype=bool)
+        mask_width = abs(mask_width)
+        if (mask_width > 0):
+            mask[mask_width:-mask_width, mask_width:-mask_width] = True
+        else:
+            mask[:] = True
 
+        # calculate the change in q that corresponds to a change in pixel of 1
+        if data.qx is None:
+            raise ValueError("Q is not defined - convert pixels to Q first")
+
+        if bin_method == 'IGOR':
+            Q, I, I_sigma, ncells, ddr, (bins, w_sub, p_sub) = _circular_average_igor(data, mask, bin_width=bin_width)
+            I_var = I_sigma**2
+            nq = len(Q)
+            nonzero_mask = ncells > 0
+            def bin_average(pixel_values):
+                v = np.bincount(bins, weights=pixel_values.ravel()[p_sub]*w_sub, minlength=nq)
+                v[nonzero_mask] /= ncells[nonzero_mask]
+                return v
+            Q_mean = bin_average(data.meanQ)
+            ShadowFactor = bin_average(data.shadow_factor)
+            if dQ_method == 'IGOR':
+                Q_mean, Q_mean_error, ShadowFactor = calculateDQ_IGOR(data, Q, del_r=ddr)
+            elif dQ_method == 'statistical':
+                Q_var_contrib = (data.meanQ.ravel()[p_sub] - Q_mean[bins])**2 + data.dq_para.ravel()[p_sub]**2
+                Q_var = np.bincount(bins, weights=Q_var_contrib*w_sub, minlength=nq)
+                Q_var[nonzero_mask] /= ncells[nonzero_mask]
+                Q_mean_error = np.sqrt(Q_var)
+            else:
+                Q_mean_error = np.zeros_like(Q)
+        else:
+            Q, I, I_var, Q_mean, Q_mean_error, ShadowFactor = _circular_average_oversampled(
+                data, mask, q_min=q_min, q_max=q_max, q_step=q_step, dQ_method=dQ_method)
+
+        nominal_output_x = Sans1dData(Q, I, dx=Q_mean_error, dv=I_var, xlabel="Q", vlabel="I",
+                            xunits="inv. A", vunits="neutrons")
+        nominal_output_x.metadata = deepcopy(data.metadata)
+        nominal_output_x.metadata['extra_label'] = "_circ"
+        nominal_output.append(nominal_output_x)
+
+        mean_output_x = Sans1dData(Q_mean, I, dx=Q_mean_error, dv=I_var, xlabel="Q", vlabel="I",
+                            xunits="inv. A", vunits="neutrons")
+        mean_output_x.metadata = deepcopy(data.metadata)
+        mean_output_x.metadata['extra_label'] = "_circ"
+        mean_output.append(mean_output_x)
+
+        canonical_output.append(SansIQData(I, np.sqrt(I_var), Q, Q_mean_error, Q_mean, ShadowFactor, metadata=deepcopy(data.metadata)))
+
+    return nominal_output, mean_output, canonical_output
+
+
+def _circular_average_oversampled(data, mask, q_min=None, q_max=None, q_step=None, dQ_method='none'):
+    """ Original reductus circular average: constant-width Q bins, 3x3 oversampling of every pixel """
     if q_step is None:
         q_step = data.qx[1, 0]-data.qx[0, 0] / 1.0
 
     if q_min is None:
         q_min = q_step
-    
+
     if q_max is None:
         q_max = data.q[mask].max()
 
@@ -925,7 +1085,6 @@ def circular_av_new(data, q_min=None, q_max=None, q_step=None, mask_width=3, dQ_
     oversampling = 3
 
     o_mask = oversample_2d(mask, oversampling)
-    #o_q = oversample_2d(data.q, oversampling)
     o_qxi, o_qyi = np.indices(o_mask.shape)
     o_qx_offsets = ((o_qxi % oversampling) + 0.5) / oversampling
     o_qy_offsets = ((o_qyi % oversampling) + 0.5) / oversampling
@@ -940,32 +1099,35 @@ def circular_av_new(data, q_min=None, q_max=None, q_step=None, mask_width=3, dQ_
     o_meanQ = oversample_2d(data.meanQ, oversampling)
     o_shadow_factor = oversample_2d(data.shadow_factor, oversampling)
     o_dq_para = oversample_2d(data.dq_para, oversampling)
+    o_pixel = oversample_2d(np.arange(data.data.x.size).reshape(data.data.x.shape), oversampling)
 
-    # dq = data.dq_para if hasattr(data, 'dqpara') else np.ones_like(data.q) * q_step
     I, _bins_used = np.histogram(o_q[o_mask], bins=q_bins, weights=o_data.x[o_mask])
     I_norm, _ = np.histogram(o_q[o_mask], bins=q_bins, weights=np.ones_like(o_data.x[o_mask]))
-    I_var, _ = np.histogram(o_q[o_mask], bins=q_bins, weights=o_data.variance[o_mask])
-    #Q_ave, _ = np.histogram(o_q[o_mask], bins=q_bins, weights=o_q[o_mask])
-    #Q_var, _ = np.histogram(data.q, bins=q_bins, weights=data.dq_para**2)
     Q_mean, _ = np.histogram(o_q[o_mask], bins=q_bins, weights=o_meanQ[o_mask])
     ShadowFactor, _ = np.histogram(o_q[o_mask], bins=q_bins, weights=o_shadow_factor[o_mask])
+
+    # Variance: the sub-pixels of one pixel are fully correlated, so each pixel
+    # contributes (number of its sub-pixels in the bin)^2 * variance, not
+    # (number of sub-pixels) * variance (which underestimated the variance by
+    # up to oversampling**2).
+    nbins = len(Q)
+    in_range = (o_q[o_mask] >= q_bins[0]) & (o_q[o_mask] <= q_bins[-1])
+    b = np.clip(np.digitize(o_q[o_mask][in_range], q_bins) - 1, 0, nbins - 1)
+    p = o_pixel[o_mask][in_range]
+    npix = data.data.x.size
+    pairs, counts = np.unique(b.astype(np.int64)*npix + p, return_counts=True)
+    I_var = np.bincount(pairs // npix, weights=(counts.astype(float)**2)*data.data.variance.ravel()[pairs % npix],
+                        minlength=nbins)
 
     nonzero_mask = I_norm > 0
 
     I[nonzero_mask] /= I_norm[nonzero_mask]
     I_var[nonzero_mask] /= (I_norm[nonzero_mask]**2)
     Q_mean[nonzero_mask] /= I_norm[nonzero_mask]
-    #Q_ave[nonzero_mask] /= I_norm[nonzero_mask]
     ShadowFactor[nonzero_mask] /= I_norm[nonzero_mask]
 
-    # calculate Q_var...
-    # remarkably, the variance of a sum of normalized gaussians 
-    # with variances v_i, displaced from the mean center by xc_i
-    # is the sum of (xc_i**2 + v_i).   Gaussians are weird.
-
-    
     if dQ_method == 'IGOR':
-        Q_mean, Q_mean_error = calculateDQ_IGOR(data, Q)
+        Q_mean, Q_mean_error, ShadowFactor = calculateDQ_IGOR(data, Q)
     elif dQ_method == 'statistical':
         # exclude Q_mean_lookups that overflow the length of the calculated Q_mean:
         Q_lookup = np.digitize(o_q[o_mask], bins=q_bins)
@@ -979,19 +1141,8 @@ def circular_av_new(data, q_min=None, q_max=None, q_step=None, mask_width=3, dQ_
         # 'none' is the default
         Q_mean_error = np.zeros_like(Q)
 
-    nominal_output = Sans1dData(Q, I, dx=Q_mean_error, dv=I_var, xlabel="Q", vlabel="I",
-                        xunits="inv. A", vunits="neutrons")
-    nominal_output.metadata = deepcopy(data.metadata)
-    nominal_output.metadata['extra_label'] = "_circ"
+    return Q, I, I_var, Q_mean, Q_mean_error, ShadowFactor
 
-    mean_output = Sans1dData(Q_mean, I, dx=Q_mean_error, dv=I_var, xlabel="Q", vlabel="I",
-                        xunits="inv. A", vunits="neutrons")
-    mean_output.metadata = deepcopy(data.metadata)
-    mean_output.metadata['extra_label'] = "_circ"
-
-    canonical_output = SansIQData(I, np.sqrt(I_var), Q, Q_mean_error, Q_mean, ShadowFactor, metadata=deepcopy(data.metadata))
-    
-    return nominal_output, mean_output, canonical_output
 
 @cache
 @module
@@ -1098,6 +1249,7 @@ def sector_cut(data, sector=[0.0, 90.0], mirror=True):
 
     return nominal_output, mean_output
 
+
 @module
 def rescale_1d(data, scale=1.0, dscale=0.0):
     """
@@ -1116,13 +1268,40 @@ def rescale_1d(data, scale=1.0, dscale=0.0):
     output (sans1d) : scaled data
 
     2016-04-17 Brian Maranville
+    2026-01-07 Jeff Krzywon
     """
     from reductus.dataflow.lib import err1d
 
-    I, varI = err1d.mul(data.v, data.dv, scale, dscale**2)
-    data.v, data.dv = I, varI
+    data.v, data.dv = err1d.mul(data.v, data.dv, scale, dscale**2)
     
     return data
+
+
+@module
+def shift_1d(data, shift=1.0, dshift=0.0):
+    """
+    Shift 1d data by a scale factor
+
+    **Inputs**
+
+    data (sans1d): data in
+
+    shift (float) : amount to shift, one for each dataset
+
+    dshift {Scale err} (float:<0,inf>) : scale uncertainty for gaussian error propagation
+
+    **Returns**
+
+    output (sans1d) : shifted data
+
+    2025-08-05 Jeff Krzywon
+    """
+    from reductus.dataflow.lib import err1d
+
+    data.v, data.dv = err1d.add(data.v, data.dv, shift, dshift**2)
+
+    return data
+
 
 @module
 def correct_detector_efficiency(sansdata):
@@ -1162,7 +1341,10 @@ def correct_detector_efficiency(sansdata):
     X = sx3*np.tan((x-xcenter)*sx/sx3) - dxbm # in mm in nexus, but converted by loader
     Y = sy3*np.tan((y-ycenter)*sy/sy3) - dybm
     r = np.sqrt(X**2+Y**2)
-    theta_det = np.arctan2(r, Z)/2
+    # IGOR DetEffCorr (WorkFileUtils.ipf) uses the full scattering angle,
+    # theta = atan(r/sdd), i.e. the angle of incidence on the detector face,
+    # not the half-angle.
+    theta_det = np.arctan2(r, Z)
 
     stAl = 0.00967*lambd*0.8 # dimensionless, constants from JGB memo
     stHe = 0.146*lambd*2.5
@@ -1173,12 +1355,105 @@ def correct_detector_efficiency(sansdata):
     res = sansdata.copy()
     res.data = res.data/ff
 
-    # note that the theta calculated for this correction is based on the
-    # center of the detector and NOT the center of the beam. Thus leave
-    # the q-relevant theta alone.
+    # the angle used for this correction is relative to the beam center;
+    # leave the q-relevant theta alone.
     res.theta = copy(sansdata.theta)
 
     return res
+
+
+def _beam_relative_coordinates(sansdata):
+    """
+    Pixel-center positions (cm) relative to the beam center, including the
+    IGOR non-linear (tan) detector correction, plus the sample-detector distance.
+    Same geometry as IGOR DetCorr: xd = dc_fx(i) - dc_fx(x0).
+    """
+    Z = sansdata.metadata["det.dis"] + sansdata.metadata["sample.position"]
+    shape = sansdata.data.x.shape
+    x0 = sansdata.metadata['det.beamx']
+    y0 = sansdata.metadata['det.beamy']
+    xcenter, ycenter = [(dd + 1.0)/2.0 for dd in shape]
+    x, y = np.indices(shape) + 1.0
+    sx = sansdata.metadata['det.pixelsizex']
+    sy = sansdata.metadata['det.pixelsizey']
+    sx3 = sy3 = 1000.0 # cm
+    X = sx3*np.tan((x-xcenter)*sx/sx3) - sx3*np.tan((x0-xcenter)*sx/sx3)
+    Y = sy3*np.tan((y-ycenter)*sy/sy3) - sy3*np.tan((y0-ycenter)*sy/sy3)
+    return X, Y, Z
+
+
+def _pair_data_with_params(data, factor_param, align_by="none"):
+    """
+    Broadcast/align a list of datasets with a list of parameter sets,
+    following the same rules as :func:`product`.  Returns a list of
+    (data, params) tuples; params is None when no factor is given.
+    """
+    if not factor_param:
+        return [(d, None) for d in data]
+    if len(factor_param) == 1:
+        factor_param = factor_param * len(data)
+    elif len(data) == 1:
+        data = data * len(factor_param)
+    if align_by.lower() != "none":
+        lookup = dict([(get_compound_key(f.params, align_by), f) for f in factor_param])
+        return [(d, lookup.get(get_compound_key(d.metadata, align_by), None)) for d in data]
+    # never drop data when the lists differ in length; unmatched data are left uncorrected
+    return [(d, f) for d, f in itertools.zip_longest(data, factor_param[:len(data)]) if d is not None]
+
+
+@module
+def correct_large_angle_transmission(sansdata, trans, align_by="none"):
+    """
+    Correct for the longer path length through the sample at large
+    scattering angles (angle-dependent transmission).  Direct port of
+    LargeAngleTransmissionCorr() in IGOR WorkFileUtils.ipf, which IGOR
+    applies by default to SAM and EMP (but not BGD) as they are loaded
+    into a work file.
+
+    **Inputs**
+
+    sansdata (sans2d[]): data in
+
+    trans (params[]?): transmission of the data (sample or empty cell
+    relative to open beam). No correction is applied when missing.
+
+    align_by (str): for multiple inputs, match data and transmission by this
+    metadata value (use "none" to align by position in the list)
+
+    **Returns**
+
+    output (sans2d[]): corrected data
+
+    | 2026-10-20 Jeff Krzywon port of IGOR LargeAngleTransmissionCorr
+    """
+    output = []
+    for d, t in _pair_data_with_params(sansdata, trans, align_by=align_by):
+        if t is None:
+            output.append(d)
+            continue
+        T = float(t.params.get('factor', 1.0))
+        T_err = np.sqrt(float(t.params.get('factor_variance', 0.0)))
+        if T <= 0:
+            T = 1.0  # IGOR resets a zero transmission to 1
+        X, Y, Z = _beam_relative_coordinates(d)
+        cos_th = np.cos(np.arctan2(np.sqrt(X**2 + Y**2), Z))
+        uval = -np.log(T)
+        arg = (1.0 - cos_th)/cos_th
+        if uval < 0.01:
+            correction = 1.0 - 0.5*uval*arg
+        else:
+            with np.errstate(divide='ignore', invalid='ignore'):
+                exact = -np.expm1(-uval*arg)/(uval*arg)
+            correction = np.where(cos_th > 0.99, 1.0 - 0.5*uval*arg, exact)
+        if T == 1.0:
+            corr_err = np.zeros_like(correction)
+        else:
+            corr_err = np.abs((1.0/T)*(arg/2 - arg**2/3*uval + arg**3/8*uval**2 - arg**4/30*uval**3))*T_err
+        res = d.copy()
+        res.data = res.data / Uncertainty(correction, corr_err**2)
+        output.append(res)
+    return output
+
 
 @module
 def correct_dead_time(sansdata, deadtime=1.0e-6):
@@ -1197,9 +1472,18 @@ def correct_dead_time(sansdata, deadtime=1.0e-6):
     output (sans2d): corrected for dead time
 
     2010-01-03 Andrew Jackson?
+    2026-05-22 Jeff Krzywon
     """
+    # Always use the in-file deadtime over any hard-coded table
+    if sansdata.metadata.get("det.dead_time", None) is not None:
+        deadtime = sansdata.metadata["det.dead_time"]
 
-    dscale = 1.0/(1.0-deadtime*(np.sum(sansdata.data)/sansdata.metadata["run.rtime"]))
+    run_time = sansdata.metadata["run.rtime"]
+    # use plain counts: IGOR treats the dead time scale as exact; summing the
+    # Uncertainty object would make dscale an Uncertainty and inflate the variance
+    total_counts = np.sum(sansdata.data.x)
+
+    dscale = 1.0/(1.0-deadtime*(total_counts/run_time))
 
     result = sansdata.copy()
     result.data *= dscale
@@ -1220,11 +1504,19 @@ def monitor_normalize(sansdata, mon0=1e8):
 
     output (sans2d): corrected for dead time
 
-    2010-01-01 Andrew Jackson?
+    | 2010-01-01 Andrew Jackson?
+    | 2026-10-20 Jeff Krzywon update monitor metadata like IGOR Raw_to_work
     """
     monitor = sansdata.metadata['run.moncnt']
     res = sansdata.copy()
     res.data *= mon0/monitor
+    # As in IGOR Raw_to_work: the true monitor is kept (run.savmon) and the
+    # monitor count becomes the normalization value.  Downstream steps that use
+    # run.moncnt (absolute_scaling, addSimple) then see consistent values.
+    res.metadata['run.savmon'] = monitor
+    res.metadata['run.moncnt'] = mon0
+    if res.metadata.get('run.detcnt', None) is not None:
+        res.metadata['run.detcnt'] = res.metadata['run.detcnt']*mon0/monitor
     return res
 
 @module
@@ -1263,7 +1555,7 @@ def generate_transmission(in_beam, empty_beam, integration_box=[55, 74, 53, 72],
     | 2019-08-22 Adding align_by for inputs, Brian Maranville
     """
     
-    if align_by == "none":
+    if align_by.lower() in ["", "none"]:
         if len(in_beam) != len(empty_beam):
             raise ValueError("number of in_beam must match number of empty_beam when align_by is none")
         output = []
@@ -1275,13 +1567,11 @@ def generate_transmission(in_beam, empty_beam, integration_box=[55, 74, 53, 72],
         output = []
         for ib in in_beam:
             eb = eb_lookup.get(get_compound_key(ib.metadata, align_by), None)
-            if eb is None:
-                raise ValueError("no matching empty was found for configuration: " + get_compound_key(ib.metadata, align_by))
             output.append(_generate_transmission(ib, eb, integration_box=integration_box, auto_integrate=auto_integrate, margin=margin))
         return output        
         
 def _generate_transmission(in_beam, empty_beam, integration_box=None, auto_integrate=True, margin=5):
-    if auto_integrate:
+    if auto_integrate and empty_beam:
         height, x, y, width_x, width_y = moments(empty_beam.data.x)
         center_x = x + 0.5
         center_y = y + 0.5
@@ -1295,7 +1585,7 @@ def _generate_transmission(in_beam, empty_beam, integration_box=None, auto_integ
         xmin, xmax, ymin, ymax = map(int, integration_box)
     
     I_in_beam = np.sum(in_beam.data[xmin:xmax+1, ymin:ymax+1])
-    I_empty_beam = np.sum(empty_beam.data[xmin:xmax+1, ymin:ymax+1])
+    I_empty_beam = np.sum(empty_beam.data[xmin:xmax+1, ymin:ymax+1]) if empty_beam else I_in_beam
 
     ratio = I_in_beam/I_empty_beam
     result = Parameters(OrderedDict([
@@ -1304,6 +1594,12 @@ def _generate_transmission(in_beam, empty_beam, integration_box=None, auto_integ
         ("factor_err", np.sqrt(ratio.variance)),
         ("run.configuration", in_beam.metadata['run.configuration']),
         ("sample.description", in_beam.metadata['sample.description']),
+        ('sample.GroupID', in_beam.metadata['sample.GroupID']),
+        ('sample.localID', in_beam.metadata['sample.localID']),
+        ('reduction.openbeam.description', empty_beam.metadata['sample.description'] if empty_beam else "None"),
+        ('reduction.openbeam.filename', empty_beam.metadata['run.filename'] if empty_beam else "None"),
+        ('reduction.openbeam.GroupID', empty_beam.metadata['sample.GroupID'] if empty_beam else "None"),
+        ('reduction.openbeam.localID', empty_beam.metadata['sample.localID'] if empty_beam else "None"),
         ("det.des_dis", in_beam.metadata['det.des_dis']),
         ("resolution.lmda", in_beam.metadata['resolution.lmda']),
         ("run.guide", in_beam.metadata['run.guide']),
@@ -1359,10 +1655,10 @@ def subtract(subtrahend, minuend, align_by='run.configuration'):
         align_lookup = dict([(get_compound_key(m.metadata, align_by), m) for m in minuend])
         return [(s - align_lookup[get_compound_key(s.metadata, align_by)]) for s in subtrahend]
     else:
-        return [(s - m) for s,m in zip(subtrahend, minuend)]
+        return [(s - m) for s,m in itertools.zip_longest(subtrahend, minuend, fillvalue=0.0)]
 
 @module
-def product(data, factor_param, align_by="det.des_dis,resolution.lmda,run.guide"):
+def product(data, factor_param, align_by="none"):
     """
     Algebraic multiplication of dataset
 
@@ -1385,10 +1681,21 @@ def product(data, factor_param, align_by="det.des_dis,resolution.lmda,run.guide"
     # follow broadcast rules:
     if not factor_param or len(factor_param) == 0:
         return data
-    elif len(factor_param) == 1:
-        f = factor_param[0]
-        return [(d * Uncertainty(f.params.get('factor', 1.0), f.params.get('factor_variance', 0.0))) for d in data]
-    elif align_by.lower() != "none":
+
+    # Make lists of factors and data match in length
+    if len(factor_param) == 1:
+        # Scaling multiple empty cells by a single transmission
+        factor_param = factor_param * len(data)
+    elif len(data) == 1:
+        # Scaling an empty cell by multiple transmission values
+        data = data*len(factor_param)
+    elif len(data) // len(factor_param) == 0 or len(factor_param) // len(data) == 0:
+        # Scaling multiple empty cells by multiple transmission values,
+        large, small = (data, factor_param) if len(data) > len(factor_param) else (factor_param, data)
+        small = small * int(len(large) / len(small))
+        data, factor_param = (large, small) if len(data) > len(factor_param) else (small, large)
+
+    if align_by.lower() != "none":
         # make lookup:
         align_lookup = dict([(get_compound_key(f.params, align_by), Uncertainty(f.params.get('factor', 1.0), f.params.get('factor_variance', 0.0))) for f in factor_param])
         return [(d * align_lookup[get_compound_key(d.metadata, align_by)]) for d in data]
@@ -1413,7 +1720,7 @@ def divide(data, factor_param):
     2010-01-01 unknown
     """
     if factor_param is not None:
-        return data.__truediv__(factor_param.params['factor'])
+        return data.__truediv__(Uncertainty(factor_param.params.get('factor', 1.0), factor_param.params.get('factor_variance', 0.0)))
     else:
         return data
 
@@ -1456,19 +1763,23 @@ def correct_detector_sensitivity(sansdata, sensitivity):
 
     output (sans2d): result c in a/b = c
 
-    2017-01-04 unknown
+    2026-04-24 Jeff Krzywon
     """
     res = sansdata.copy()
-    res.data /= sensitivity.data
+    # If no sensitivity file, do not scale the data
+    res.data /= sensitivity.data if sensitivity else 1
 
     return res
 
-def lookup_attenuation(instrument_name, attenNo, wavelength):
-    from .attenuation_constants import attenuation
+def lookup_attenuation(instrument_name, attenNo, wavelength, tables=None):
     if attenNo == 0:
         return {"att": 1.0, "att_err": 0.0}
 
-    ai = attenuation[instrument_name]
+    if tables is not None:
+        ai = tables
+    else:
+        from .attenuation_constants import attenuation
+        ai = attenuation[instrument_name]
     attenNoStr = format(int(attenNo), 'd')
     att = ai['att'][attenNoStr]
     att_err = ai['att_err'][attenNoStr]
@@ -1500,17 +1811,58 @@ def correct_attenuation(sample, instrument="NG7"):
 
     atten_corrected (sans2d): corrected measurement
     """
-    attenNo = sample.metadata['run.atten']
-    wavelength = sample.metadata['resolution.lmda']
-    attenuation = lookup_attenuation(instrument, attenNo, wavelength)
-    att = attenuation['att']
-    percent_err = attenuation['att_err']
-    att_variance = (att*percent_err/100.0)**2
-    denominator = Uncertainty(att, att_variance)
+    denominator = _attenuation_factor(sample, instrument)
     atten_corrected = sample.copy()
     atten_corrected.attenuation_corrected = True
     atten_corrected.data /= denominator
     return atten_corrected
+
+
+def _attenuation_factor(data, instrument="NG7"):
+    """
+    Attenuation factor (as an Uncertainty) for a dataset, using the tables
+    stored in the data file when present, otherwise the built-in tables for
+    the instrument named in the file (falling back to *instrument*).
+    """
+    # Default to use the instrument name from the file, rather that the name passed by the method.
+    instrument = data.metadata.get('instrument.name', instrument) or instrument
+    instrument = str(instrument).split(":")[-1]
+    attenNo = int(round(float(data.metadata['run.atten'])))
+    wavelength = data.metadata['resolution.lmda']
+    atten_tables = data.metadata.get('run.atten_factors', None)
+    atten_error_tables = data.metadata.get('run.atten_factor_errors', None)
+    full_table = None
+    if atten_tables is not None and atten_error_tables is not None:
+        wavelengths = []
+        attens = []
+        atten_errors = []
+        for atten_row, error_row in zip(atten_tables, atten_error_tables):
+            try:
+                float(atten_row[0])
+            except (ValueError, TypeError):
+                # Empty or alpha-numeric rows should be skipped
+                continue
+            # The first item is the wavelength
+            wavelengths.append(float(atten_row[0]))
+            # The rest of the items are the factors for attenuator 0, 1, 2, ...
+            attens.append([float(x) for x in atten_row[1:]])
+            atten_errors.append([float(x) for x in error_row[1:]])
+        if wavelengths:
+            # lookup_attenuation expects {attenNo string: column vs. wavelength}
+            # (previously the row-major list was indexed by a string, which fails
+            # for any attenuator other than 0)
+            attens = np.asarray(attens, dtype=float)
+            atten_errors = np.asarray(atten_errors, dtype=float)
+            full_table = {
+                'lambda': np.asarray(wavelengths, dtype=float),
+                'att': dict((str(i), attens[:, i]) for i in range(attens.shape[1])),
+                'att_err': dict((str(i), atten_errors[:, i]) for i in range(atten_errors.shape[1])),
+            }
+    attenuation = lookup_attenuation(instrument, attenNo, wavelength, full_table)
+    att = attenuation['att']
+    percent_err = attenuation['att_err']
+    att_variance = (att*percent_err/100.0)**2
+    return Uncertainty(att, att_variance)
 
 @cache
 @module
@@ -1522,13 +1874,13 @@ def absolute_scaling(empty, sample, Tsam, div, instrument="NG7", integration_box
 
     **Inputs**
 
-    empty (sans2d): measurement with no sample in the beam
-
     sample (sans2d): measurement with sample in the beam
+
+    div (sans2d): DIV measurement
 
     Tsam (params): sample transmission
 
-    div (sans2d): DIV measurement
+    empty (sans2d): measurement with no sample in the beam
 
     instrument (opt:NG7|NGB|NGB30): instrument name, should be NG7 or NG3
 
@@ -1541,33 +1893,28 @@ def absolute_scaling(empty, sample, Tsam, div, instrument="NG7", integration_box
 
     **Returns**
 
-    abs (sans2d): data on absolute scale
+    output (sans2d): data on absolute scale
 
     params (params): parameter outputs
 
     | 2017-01-13 Andrew Jackson
     | 2019-07-04 Brian Maranville
     | 2019-07-14 Brian Maranville
+    | 2025-07-17 Jeff Krzywon
     """
         # data (that is going through reduction), empty beam,
     # div, Transmission of the sample, instrument(NG3.NG5, NG7)
     # ALL from metadata
-    detCnt = empty.metadata['run.detcnt']
-    countTime = empty.metadata['run.rtime']
     monCnt = empty.metadata['run.moncnt']
     sampleOff = empty.metadata["sample.position"]
     sdd = empty.metadata["det.dis"] + sampleOff # already in cm
     pixel = empty.metadata['det.pixelsizex'] # already in cm
-    lambd = wavelength = empty.metadata['resolution.lmda']
+    wavelength = empty.metadata['resolution.lmda']
 
     if not empty.attenuation_corrected:
-        attenNo = empty.metadata['run.atten']
-        # Need attenTrans - AttenuationFactor - need to know whether NG3, NG5 or NG7 (acctStr)
-        attenuation = lookup_attenuation(instrument, attenNo, wavelength)
-        att = attenuation['att']
-        percent_err = attenuation['att_err']
-        att_variance = (att*percent_err/100.0)**2
-        attenTrans = Uncertainty(att, att_variance)
+        # Same lookup as correct_attenuation (file tables / instrument from file),
+        # so the open beam is not looked up in the wrong (default NG7) table.
+        attenTrans = _attenuation_factor(empty, instrument)
     else:
         # If empty is already corrected for attenuation, don't do it here:
         attenTrans = Uncertainty(1.0, 0.0)
@@ -1575,7 +1922,10 @@ def absolute_scaling(empty, sample, Tsam, div, instrument="NG7", integration_box
     #-------------------------------------------------------------------------------------#
 
     # Correct empty beam by the sensitivity
-    data = empty.data/div.data
+    if div is not None:
+        data = empty.data/div.data
+    else:
+        data = empty.data
     # Then take the sum in XY box, including stat. error
     if auto_box:
         height, x, y, width_x, width_y = moments(empty.data.x)
@@ -1596,14 +1946,17 @@ def absolute_scaling(empty, sample, Tsam, div, instrument="NG7", integration_box
     print('monCnt: ', monCnt)
 
     #------End Result-------#
-    # This assumes that the data is has not been normalized at all.
-    # Thus either fix this or pass un-normalized data.
-    # Compute kappa = incident intensity * solid angle of the pixel
-    kappa = detCnt / attenTrans * 1.0e8 / monCnt * (pixel/sdd)**2
+    # Compute kappa = incident intensity * solid angle of the pixel, per
+    # sample monitor count.  IGOR (ProtocolAsPanel.ipf) uses
+    #     kappa = detCnt/attenTrans * 1e8/monCnt * (pixel/sdd)^2
+    # because the sample work file is always normalized to 1e8 monitor.  Use
+    # the sample's own monitor value instead of the literal 1e8, so the result
+    # equals IGOR for monitor-normalized data (run.moncnt == 1e8) and is still
+    # correct for data that were not normalized.  monitor_normalize updates
+    # run.moncnt, so a normalized open beam is not normalized twice.
+    sample_mon = sample.metadata['run.moncnt']
+    kappa = detCnt / attenTrans * sample_mon / monCnt * (pixel/sdd)**2
     print("Kappa: ", kappa.x, "+/-", np.sqrt(kappa.variance))
-
-    #utc_datetime = date.datetime.utcnow()
-    #print(utc_datetime.strftime("%Y-%m-%d %H:%M:%S"))
 
     Tsam_factor = Uncertainty(Tsam.params['factor'], Tsam.params['factor_variance'])
     print('Tsam_factor: ', Tsam_factor.x)
@@ -1611,6 +1964,7 @@ def absolute_scaling(empty, sample, Tsam, div, instrument="NG7", integration_box
     #-----Using Kappa to Scale data-----#
     Dsam = sample.metadata['sample.thk']
     ABS = sample.__mul__(1/(kappa*Dsam*Tsam_factor))
+    ABS.metadata['sample.trans'] = f"{Tsam_factor.x:.3f} ({Tsam_factor.variance})"
 
     params = OrderedDict([
         ("DETCNT", detCnt.x),
@@ -1679,6 +2033,20 @@ def addSimple(data):
     """
 
     output = data[0].copy()
+    if len(data) > 1 and all('run.savmon' in d.metadata for d in data):
+        # Data already monitor normalized: re-weight by the true monitors so the
+        # result is the summed counts normalized to the total monitor, as
+        # IGOR Add_raw_to_work does (sum raw, then scale to 1e8 / total monitor).
+        total_mon = sum(d.metadata['run.savmon'] for d in data)
+        output.data = data[0].data * (data[0].metadata['run.savmon']/total_mon)
+        output.metadata['run.detcnt'] = data[0].metadata['run.detcnt'] * data[0].metadata['run.savmon']
+        for d in data[1:]:
+            output.data += d.data * (d.metadata['run.savmon']/total_mon)
+            output.metadata['run.rtime'] += d.metadata['run.rtime']
+            output.metadata['run.detcnt'] += d.metadata['run.detcnt'] * d.metadata['run.savmon']
+        output.metadata['run.detcnt'] /= total_mon
+        output.metadata['run.savmon'] = total_mon
+        return output
     for d in data[1:]:
         output.data += d.data
         output.metadata['run.moncnt'] += d.metadata['run.moncnt']
@@ -1688,7 +2056,7 @@ def addSimple(data):
 
 def get_compound_key(data_dict, compound_key, separator=","):
     subkeys = [s.strip() for s in compound_key.split(separator)]
-    key = separator.join([_s(data_dict.get(sk, 'unknown')) for sk in subkeys])
+    key = separator.join([str(data_dict.get(sk, 'unknown')) for sk in subkeys])
     return key
 
 @module
@@ -2046,3 +2414,419 @@ def getPoissonUncertainty(y):
     lo = -0.5+np.sqrt(y+0.25)
     #return {"yupper": y+hi, "ylower": y-lo, "hi": hi, "lo": lo}
     return {"yupper": y+hi, "ylower": y-lo}
+
+
+@module
+def single_configuration(
+        filelist=None, view_step=13, view_output="Circular Averaged Data (Unmasked)", add_scatt=False, add_keyword='sample.labl', mask=None):
+    """Single module to handle all data reduction for a single configuration in a single shot
+
+    **Inputs**
+
+    filelist (fileinfo[]): All data files required to reduce files at a single configuration.
+
+    view_step {Reduction step} (int): Walk through each step of the reduction process to see the progress. A future update will remove this in favor
+        of a final report showing the entire reduction process. Currently, there steps 0 through 13 are available.
+
+    view_output {Display} (opt:Raw Data|Transmission Values|Absolute Scaling of 2D Data|2D Q Space|Circular Averaged Data (Unmasked)|Circular Averaged Data (Masked)|Other):
+        What data would you like displayed?
+
+    add_scatt {Should scattering files be added together?} (bool): Should scattering files that share a metadata node
+        be added together?
+
+    add_keyword {Metadata node for adding data together} (opt:det.des_dis|sample.labl|sample.temp|adam.voltage): If scattering files should be added together,
+        what should the data have in common for adding.
+
+    mask {The number of points to remove from the data} (range:x): Enter the number of points to trim from each end of the data.
+        e.g. 0 and 1 will take a single point from the high-q region of the reduced data. Defaults to the entire range
+
+    **Returns**
+
+    output(sans1d[]): The data selected in the Display combo box.
+
+    | 2026-04-24 Jeff Krzywon initial implementation
+    | 2026-05-28 Jeff Krzywon API changes
+    | 2026-10-20 Jeff Krzywon match IGOR: monitor normalization, attenuation, detector efficiency and large-angle T
+    """
+    template_def = {
+        "name": "loader_template",
+        "description": "SANS compact reduction",
+        "modules":
+        [
+            {"x": 10, "y": 5, "title": "Raw Data", "module": "ncnr.sans.SuperLoadSANS",
+                "config": {
+                    "filelist": [], "do_det_eff": True, "do_deadtime": True, "deadtime": 3.4e-6,
+                    "do_mon_norm": True, "do_atten_correct": True, "mon0": 1e8, "check_timestamps": True
+                }
+             },
+            {"x": 10, "y": 65, "title": "Sorted Data", "module": "ncnr.sans.autosort",
+                "config": {"filelist": [], "subsort": add_keyword, "add_scattering": add_scatt}
+            },
+            {"x": 200, "y": 5, "title": "BB Subtract from Sample", "module": "ncnr.sans.subtract"},
+            {"x": 200, "y": 65, "title": "BB Subtract from Empty Cell", "module": "ncnr.sans.subtract"},
+            {"x": 200, "y": 155, "title": "Empty Transmission", "module": "ncnr.sans.generate_transmission",
+                "config": {"auto_integrate": True, "align_by": "run.configuration"}
+            },
+            {"x": 685, "y": 95, "title": "Transmission Values", "module": "ncnr.sans.generate_transmission",
+                "config": {"auto_integrate": True, "align_by": "run.configuration"}
+            },
+            {"x": 365, "y": 35, "title": "Scale by Transmission", "module": "ncnr.sans.product",},
+            {"x": 525, "y": 5, "title": "Subtract Empty Cell from Sample", "module": "ncnr.sans.subtract"},
+            {"x": 525, "y": 65, "title": "Load DIV", "module": "ncnr.sans.LoadDIV",
+                "config": {"filelist": [{
+                    "path": "ncnrdata/ancillary/ng7sans/DIV/PLEX_20190719_NG7.DIV", "source": "ncnr",
+                    "mtime": 1564154809, "entries": ["entry"]}]},
+            },
+            {"x": 685, "y": 5, "title": "DIV Correction", "module": "ncnr.sans.correct_detector_sensitivity"},
+            {"x": 895, "y": 35, "title": "Absolute Scaling of 2D Data", "module": "ncnr.sans.absolute_scaling",
+                "config": {"auto_box": True}
+            },
+            {"x": 1045, "y": 35, "title": "2D Q Space", "module": "ncnr.sans.PixelsToQ",
+                "config": {"correct_solid_angle": True}
+            },
+            {"x": 1190, "y": 35, "title": "Circular Averaged Data (Unmasked)", "module": "ncnr.sans.circular_av_new",
+                "config": {"dQ_method": "IGOR", "mask_width": 3, "bin_method": "IGOR"}
+            },
+            {"x": 1375, "y": 35, "title": "Circular Averaged Data (Masked)", "module": "ncnr.sans.mask_1d_data", "text_width": 93,
+                "config": {"mask_indices": [mask]}
+            },
+            {"x": 200, "y": 245, "title": "Empty Cell Transmission", "module": "ncnr.sans.generate_transmission",
+                "config": {"auto_integrate": True, "align_by": "run.configuration"}
+            },
+            {"x": 100, "y": 5, "title": "Large Angle Trans. Sample", "module": "ncnr.sans.correct_large_angle_transmission"},
+            {"x": 100, "y": 65, "title": "Large Angle Trans. Empty Cell", "module": "ncnr.sans.correct_large_angle_transmission"},
+        ],
+        "wires":
+        [
+            {"source": [0, "output"], "target": [1, "rawdata"]},
+            # IGOR applies the large-angle transmission correction to SAM and EMP
+            # (with their own transmissions), but not to BGD, before subtracting
+            {"source": [1, "sample_scatt"], "target": [15, "sansdata"]},
+            {"source": [5, "output"], "target": [15, "trans"]},
+            {"source": [15, "output"], "target": [2, "subtrahend"]},
+            {"source": [1, "blocked_beam"], "target": [2, "minuend"]},
+            {"source": [1, "blocked_beam"], "target": [3, "minuend"]},
+            {"source": [1, "empty_trans"], "target": [14, "in_beam"]},
+            {"source": [1, "open_beam_trans"], "target": [14, "empty_beam"]},
+            {"source": [1, "empty_scatt"], "target": [16, "sansdata"]},
+            {"source": [14, "output"], "target": [16, "trans"]},
+            {"source": [16, "output"], "target": [3, "subtrahend"]},
+            {"source": [1, "sample_trans"], "target": [4, "in_beam"]},
+            {"source": [1, "empty_trans"], "target": [4, "empty_beam"]},
+            {"source": [1, "sample_trans"], "target": [5, "in_beam"]},
+            {"source": [1, "open_beam_trans"], "target": [5, "empty_beam"]},
+            {"source": [3, "output"], "target": [6, "data"]},
+            {"source": [4, "output"], "target": [6, "factor_param"]},
+            {"source": [2, "output"], "target": [7, "subtrahend"]},
+            {"source": [6, "output"], "target": [7, "minuend"]},
+            {"source": [7, "output"], "target": [9, "sansdata"]},
+            {"source": [8, "output"], "target": [9, "sensitivity"]},
+            {"source": [1, "open_beam_absolute"], "target": [10, "empty"]},
+            {"source": [5, "output"], "target": [10, "Tsam"]},
+            {"source": [8, "output"], "target": [10, "div"]},
+            {"source": [9, "output"], "target": [10, "sample"]},
+            {"source": [10, "output"], "target": [11, "data"]},
+            {"source": [11, "output"], "target": [12, "data_sets"]},
+            {"source": [12, "output"], "target": [13, "data"]},
+        ],
+        "instrument": "ncnr.sans",
+        "version": "1.0"
+    }
+
+    template = Template(**template_def)
+
+    div_files = [f for f in filelist if f['path'].endswith(".div")] if filelist else []
+
+    config = {"0": {"filelist": filelist}, "8": {"filelist": div_files}}
+    terminal_id = "output"
+
+    output_lookup_table = {value.get("title", "None"):i for i, value in enumerate(template_def.get('modules', [{}]))}
+
+    match view_output:
+        case "Other":
+            try:
+                view_step = int(view_step)
+            except ValueError:
+                view_step = 0
+            terminal_id = "sample_scatt" if view_step == 1 else "output"
+        case _:
+            view_step = output_lookup_table[view_output]
+
+    target = (view_step, terminal_id) if view_step >= 0 else (None, None)
+    results = process_template(template, config, target=target)
+    data_list = results.values
+    return data_list
+
+
+@module
+def scale_to_data(data_to_scale: SansIQData | Sans1dData, data_to_scale_by: SansIQData | Sans1dData) -> SansIQData | Sans1dData:
+    """Scale a data set relative to another data set.
+
+    **Inputs**
+
+    data_to_scale (sans1d): SANS 1D to be scaled
+
+    data_to_scale_by (sans1d): SANS 1D the data set should be scaled to
+
+    **Returns**
+
+    output(sans1d): A scaled 1D SANS data set
+
+    | 2025-07-30 Jeff Krzywon initial implementation
+    """
+    scaling_factor = 1.0
+    if data_to_scale_by is not None:
+        scaling_factor = _get_scaling_factor_between_data(data_to_scale, data_to_scale_by)
+    new_data = rescale_1d(data_to_scale, scaling_factor)
+    return new_data
+
+
+@module
+def scale_by_factor(data_to_scale: SansIQData | Sans1dData, scaling_factor: float = 1.0) -> SansIQData | Sans1dData:
+    """Scale a data set relative to another data set.
+
+    **Inputs**
+
+    data_to_scale (sans1d): SANS 1D to be scaled
+
+    scaling_factor (float): The factor to scale a dataset by
+
+    **Returns**
+
+    output(sans1d): A scaled 1D SANS data set
+
+    | 2025-07-30 Jeff Krzywon initial implementation
+    """
+    new_data = rescale_1d(data_to_scale, scaling_factor)
+    return new_data
+
+
+@module
+def shift_to_data(data_to_shift: SansIQData | Sans1dData, data_to_shift_to: SansIQData | Sans1dData) -> SansIQData | Sans1dData:
+    """Scale a data set relative to another data set.
+
+    WARNING: This is, in general, a bad idea. Data should never be scaled, and this is not included in the default
+             protocol. Use at your own risk.
+
+    **Inputs**
+
+    data_to_shift (sans1d): SANS 1D where the intensity is to be shifted by a fixed amount on all Q values
+
+    data_to_shift_to (sans1d): SANS 1D the data set should be shifted to match
+
+    **Returns**
+
+    output(sans1d): A 1D SANS data set that has been shifted
+
+    | 2025-08-05 Jeff Krzywon initial implementation
+    """
+    shifting_factor = 0.0
+    if data_to_shift_to is not None:
+        shifting_factor = _get_shifting_factor_between_data(data_to_shift, data_to_shift_to)
+    new_data = shift_1d(data_to_shift, shifting_factor)
+    return new_data
+
+
+@module
+def shift_by_factor(data_to_shift: SansIQData | Sans1dData, shifting_factor: float = 0.0) -> SansIQData | Sans1dData:
+    """Scale a data set relative to another data set.
+
+    **Inputs**
+
+    data_to_shift (sans1d): SANS 1D to be scaled
+
+    shifting_factor (float): The factor to scale a dataset by
+
+    **Returns**
+
+    output(sans1d): A scaled 1D SANS data set
+
+    | 2025-08-05 Jeff Krzywon initial implementation
+    """
+    new_data = shift_1d(data_to_shift, shifting_factor)
+    return new_data
+
+
+@module
+def mask_1d_data(data: list[SansIQData | Sans1dData],
+                 mask_indices: list[list[int]] | list[int] | None = None) -> list[SansIQData | Sans1dData]:
+    """
+    Identify and mask out user-specified points.
+
+    This defines the *mask* attribute of *data* to include all data
+    except those indicated in *mask_indices*.  Any previous mask is cleared.
+    The masked data are not actually removed from the data, since this
+    operation is done by *join*.
+
+    **Inputs**
+
+    data (sans1d[]) : background data which may contain specular point
+
+    mask_indices (index[]*) : 0-origin data point indices to mask. For example,
+    *mask_indices=[1,4,6]* masks the 2nd, 5th and 7th point respectively. Each
+    dataset should have its own mask.
+
+    **Returns**
+
+    output (sans1d[]) : masked data
+
+    | 2025-08-01 Jeff Krzywon: initial port of refl mask_points
+    """
+    returns = []
+    if not mask_indices:
+        # Return early if no masking is to occur
+        return data
+    if isinstance(mask_indices[0], int):
+        # If a bare list of indices is sent, make into a list of lists
+        mask_indices = [mask_indices]
+    if len(mask_indices) == 1 and isinstance(mask_indices[0], list):
+        # If only a single list of indices is sent, assume it should be applied to all data
+        mask_indices = mask_indices * len(data)
+    for dataset, mask in zip(data, mask_indices):
+        data_set = copy(dataset)
+        data_set.q_slice = [mask[0] - 1 if mask[0] else 1, 0 - mask[1] if mask[1] else -1]
+        returns.append(data_set.masked())
+    return returns
+
+
+@module
+def sort_n_data_sets(data: list[SansIQData], align_by: str | None = None) -> list[SansIQData]:
+    """A module that allows the user to combine multiple reduced 1D data sets together. This is a similar process to the
+    NSORT function in the Igor Pro macros. This will optionally scale each data set by a defined amount and then exclude
+    a number of points from each end of the data set. The primary reason for performing this task is to combine multiple
+    instrument configurations together that were measured at the same sample condition.
+
+    :param data: A list of reduced data sets that will be combined.
+    :return: A single data set with all the other data sets scaled, and q cutoff points removed.
+
+    **Inputs**
+
+    data (sans1d[]): SANS 1D data reduced data
+
+    align_by (str): for multiple inputs, multiply data that matches factor_param with this metadata value
+
+    **Returns**
+
+    output (sans1d[]): A combined reduced data set with all points stitched together into a single data object
+
+    | 2025-07-29 Jeff Krzywon initial implementation
+    """
+    # Create a data object, so we aren't modifying the underlying data that will be displayed
+    if not align_by:
+        align_by = 'sample.GroupID,'
+    sorted_data = {}
+    # Sort data by alignment (usually data ID, but other times, this could be temperature, pressure, etc.)
+    for datum in data:
+        # Get data with the q points cutoff
+        key = get_compound_key(datum.metadata, align_by)
+        cutoff = datum.masked()
+        # Scale the intensity by the scaling factor
+        if hasattr(datum, 'scaling_factor'):
+            new_data = rescale_1d(cutoff, datum.scaling_factor)
+        else:
+            new_data = cutoff
+        if key not in sorted_data.keys():
+            sorted_data[key] = SansIQData(np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0))
+        sorted_data[key].append_1d_data_set(new_data)
+        sorted_data[key].append_metadata(datum.metadata)
+    return list(sorted_data.values())
+
+
+def _find_nearest(array: np.ndarray, value: float) -> float:
+    """Find the value in an array closest to the seek value.
+
+    :param array: A numpy array of numerical values any dimension.
+    :param value: The value to compare to the array used to find the closest array value.
+    :return: The array value closest to the seek value.
+    """
+    array = np.asarray(array)
+    idx = (np.abs(array - value)).argmin()
+    return array[idx]
+
+
+def _get_scaling_factor_between_data(scale_to_data: np.ndarray, data_to_be_scaled: np.ndarray) -> float:
+    """Find the overlap region between two numerical arrays, and find the ratio of the sum of values in the overlap
+    region.
+
+    :param scale_to_data: A numerical array
+    """
+
+    if min(data_to_be_scaled) > min(scale_to_data):
+        # Overlap is on the high-Q end of the data to be scaled
+        scale_to_upper_index = np.where(scale_to_data == _find_nearest(scale_to_data, np.max(data_to_be_scaled)))[0]
+        scaled_lower_index = np.where(data_to_be_scaled == _find_nearest(data_to_be_scaled, np.min(scale_to_data)))[0]
+        numerator = np.sum(data_to_be_scaled[scaled_lower_index:])
+        denominator = np.sum(scale_to_data[:scale_to_upper_index])
+    else:
+        # Overlap is on the low-Q end of the data to be scaled
+        scaled_upper_index = np.where(scale_to_data == _find_nearest(scale_to_data, np.min(data_to_be_scaled)))[0]
+        scale_to_lower_index = np.where(data_to_be_scaled == _find_nearest(data_to_be_scaled, np.max(scale_to_data)))[0]
+        numerator = np.sum(data_to_be_scaled[:scaled_upper_index])
+        denominator = np.sum(scale_to_data[scale_to_lower_index:])
+    # Slice data at limits after determining if you slice the upper or lower section
+    # Sum all values in the sliced section
+    # Divide scale_to_data sum by data_to_be_scaled sum
+    return numerator / denominator
+
+
+def _get_shifting_factor_between_data(scale_to_data: np.ndarray, data_to_be_scaled: np.ndarray) -> float:
+    """Find the overlap region between two numerical arrays, and average difference between the regions
+
+    :param scale_to_data: A numerical array
+    """
+
+    if min(data_to_be_scaled) > min(scale_to_data):
+        # Overlap is on the high-Q end of the data to be scaled
+        scale_to_upper_index = np.where(scale_to_data == _find_nearest(scale_to_data, np.max(data_to_be_scaled)))[0]
+        scaled_lower_index = np.where(data_to_be_scaled == _find_nearest(data_to_be_scaled, np.min(scale_to_data)))[0]
+        a = np.sum(data_to_be_scaled[scaled_lower_index:])
+        b = np.sum(scale_to_data[:scale_to_upper_index])
+        npts = len(data_to_be_scaled) - scaled_lower_index
+    else:
+        # Overlap is on the low-Q end of the data to be scaled
+        scaled_upper_index = np.where(scale_to_data == _find_nearest(scale_to_data, np.min(data_to_be_scaled)))[0]
+        scale_to_lower_index = np.where(data_to_be_scaled == _find_nearest(data_to_be_scaled, np.max(scale_to_data)))[0]
+        a = np.sum(data_to_be_scaled[:scaled_upper_index])
+        b = np.sum(scale_to_data[scale_to_lower_index:])
+        npts = scaled_upper_index
+    # Slice data at limits after determining if you slice the upper or lower section
+    # Sum all values in the sliced section
+    # Divide scale_to_data sum by data_to_be_scaled sum
+    return (a - b) / npts
+
+
+@module
+def view_metadata(data) -> list:
+    """View the file metadata dictionary.
+
+    **Inputs**
+
+    data (sans1d[]): SANS data with metadata
+
+    **Returns**
+
+    output (params[]): A list of the metadata dictionaries
+
+    | 2026-07-21 Jeff Krzywon initial implementation
+    """
+    if not isinstance(data, list):
+        data = [data]
+
+    return [Parameters(sanitize_metadata(data_set.metadata)) for data_set in data if data_set is not None]
+
+
+def sanitize_metadata(obj):
+    """Recursively convert dictionary values into serializable Python primitives."""
+    if isinstance(obj, dict):
+        return {str(k): sanitize_metadata(v) for k, v in obj.items()}
+    elif isinstance(obj, (list, tuple)):
+        return [sanitize_metadata(v) for v in obj]
+    elif isinstance(obj, np.ndarray):
+        return obj.tolist()
+    elif isinstance(obj, np.number):
+        return obj.item()
+    elif isinstance(obj, (str, int, float, bool, type(None))):
+        return obj
+    else:
+        # Convert custom objects like SansData, datetime, etc. to strings
+        return str(obj)

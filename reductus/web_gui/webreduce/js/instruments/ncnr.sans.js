@@ -1,4 +1,3 @@
-import {extend} from '../libraries.js';
 import { add_viewer_link, add_counts } from './decorators.js';
 const instrument = {};
 export default instrument;
@@ -45,10 +44,9 @@ instrument.files_filter = function(x) {
 
 instrument.load_file = load_sans;
 instrument.default_categories = [
-  [["analysis.filepurpose"]],
-  [["sample.description"]],
+  [["run.configuration"]],
   [["analysis.intent"]],
-  [["run.experimentScanID"]]
+  [["sample.name"]]
 ];
-instrument.categories = extend(true, [], instrument.default_categories);
+instrument.categories = structuredClone(instrument.default_categories);
 instrument.decorators = [add_viewer_link, add_counts];

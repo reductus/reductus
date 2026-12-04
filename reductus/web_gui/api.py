@@ -58,14 +58,25 @@ def get_file_metadata(source="ncnr", pathlist=None):
     if pathlist is None:
         pathlist = []
 
-    if source not in [s['name'] for s in fetch.DATA_SOURCES]:
+    source_config = next((s for s in fetch.DATA_SOURCES if s["name"] == source), None)
+
+    if source_config is None:
         raise ValueError("Source '{source}' not in available data sources".format(source=source))
     if source == "local":
         metadata = local_file_metadata(pathlist)
     else:
         import requests
-        url = fetch.FILE_HELPERS[source] #'https://ncnr.nist.gov/ipeek/listftpfiles_json.php'
-        req = requests.post(url, json={"pathlist": pathlist})
+
+        url = source_config.get("file_helper_url", None)
+        if url is None:
+            raise ValueError("Source '{source}' does not have a file_helper_url".format(source=source))
+
+        if source_config.get("file_helper_cert", None) is not None:
+            cert_path = source_config.get("file_helper_cert", None)
+            req = requests.post(url, json={"pathlist": pathlist}, verify=cert_path)
+        else:
+            req = requests.post(url, json={"pathlist": pathlist})
+
         metadata = req.json()
 
     return metadata
@@ -160,9 +171,16 @@ def calc_terminal(template_def, config, nodenum, terminal_id, return_type='full'
                 #"datasources": fetch.DATA_SOURCES, # Is this needed?
             }
         }
-        to_export = retval.get_export(
-            export_type=export_type, template_data=template_data,
-            concatenate=concatenate)
+        try:
+            to_export = retval.get_export(
+                export_type=export_type, template_data=template_data,
+                concatenate=concatenate)
+        except Exception:
+            print("==== template ===="); pprint(template_def)
+            print("==== config ===="); pprint(config)
+            print("==== export_type ===="); pprint(export_type)
+            traceback.print_exc()
+            raise
 
         return to_export
 
@@ -195,6 +213,10 @@ def list_datasources():
 @expose
 def list_instruments():
     return _list_instruments()
+
+@expose
+def get_startup_banner():
+    return configure.STARTUP_BANNER
 
 def initialize(config=None):
     if config is None:

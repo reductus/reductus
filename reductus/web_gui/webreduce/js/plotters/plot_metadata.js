@@ -1,11 +1,12 @@
-import { Vue } from '../libraries.js';
+import * as Vue from 'vue';
+import { emitter } from '../bus.js';
 
 let template = `
 <div class="metadata-table">
   <table class="metadata">
     <thead>
       <tr>
-        <th v-for="col in cols" :key="col">{{col}}</th>
+        <th v-for="col in cols" :key="col"><div class="metadata-entry metadata-header">{{headerLabel(col)}}</div></th>
       </tr>
     </thead>
     <tbody>
@@ -23,7 +24,7 @@ let template = `
           :contenteditable="editing && col != key_col"
           @blur="onInput(row, col, $event.target.innerText)"
           :title="pretty(row[col])"
-        >{{pretty(patched(row, col) || row[col])}}</td>
+        ><div class="metadata-entry">{{pretty(patched(row, col) || row[col])}}</div></td>
       </tr>
     </tbody>
   </table>
@@ -32,9 +33,18 @@ let template = `
 
 const MetadataTable = {
   name: "metadata-table",
+  emits: ["change"],
+  props: {
+    cols: {
+      type: Array,
+      default: () => []
+    },
+    metadata: {
+      type: Array,
+      default: () => []
+    }
+  },
   data: () => ({
-    cols: [],
-    metadata: [],
     patches: [],
     patchesByPathNew: {},
     editing: false,
@@ -47,17 +57,22 @@ const MetadataTable = {
     },
     patchesByPath() {
       let result = Object.fromEntries(this.patches.map(p => [p.path, p]));
-      console.log(JSON.stringify(result));
       return result;
     }
   },
   methods: {
+    headerLabel(col) {
+      // put each part of a dotted metadata key (e.g. "run.configuration") on its own line
+      return String(col).replaceAll('.', '\n');
+    },
     pretty(value) {
       if (value && value.toPrecision) {
         return value.toPrecision(this.precision);
       }
+      else if (typeof value === "object") {
+        return JSON.stringify(value, null, 1); }
       else {
-        return value;
+        return String(value);
       }
     },
     onInput(row, col, value) {
@@ -65,6 +80,7 @@ const MetadataTable = {
       let oldVal = this.pretty(row[col]);
       if (value != oldVal) {
         this.$emit("change", row, col, value);
+        emitter.emit("metadata_table.change", {row, col, value});
       }
     },
     patched(row, col) {
@@ -97,21 +113,12 @@ export function show_plots_metadata(plotdata, plot_controls, target, old_plot) {
   target.classList.remove("plot");
   let container = document.createElement("div");
   container.classList.add("metadata-table");
-  container.style.overflowX = "scroll";
   target.appendChild(container);
 
-  let MetadataTableClass = Vue.extend(MetadataTable);
-  let metadata_table = new MetadataTableClass({
-    data: () => ({
-      cols,
-      metadata
-    }),
-    mounted: function () {
-      console.log(this.metadata, this.$refs.rows);
-      // reset patches?
-      //this.patched = [];
-    }
-  }).$mount(container);
+  let metadata_table = Vue.createApp(MetadataTable, {
+    cols,
+    metadata
+  }).mount(container);
 
   return metadata_table
 }

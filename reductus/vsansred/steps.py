@@ -2,7 +2,10 @@ from posixpath import basename, join
 from copy import copy, deepcopy
 from io import BytesIO
 import sys
+import warnings
 import numpy as np
+
+from .vsansdata import VSansData
 
 from reductus.dataflow.lib.uncertainty import Uncertainty
 
@@ -78,7 +81,7 @@ def hidden(action):
 @cache
 @module
 @hidden
-def _LoadVSANS(filelist=None, check_timestamps=True):
+def _LoadVSANS(filelist=None, check_timestamps=True, raw_patches=None):
     """
     loads a data file into a VSansData obj and returns that.
 
@@ -88,12 +91,15 @@ def _LoadVSANS(filelist=None, check_timestamps=True):
     
     check_timestamps (bool): verify that timestamps on file match request
 
+    raw_patches (str): Override NeXus HDF5 fields in memory without editing raw files. Enter path: value pairs separated by new lines or commas (e.g., DAS_logs/backPolarization/opacityAt1Ang: 1.28). Leading entry/ prefixes are optional.
+
     **Returns**
 
     output (raw[]): all the entries loaded.
 
     | 2018-04-29 Brian Maranville
     | 2020-10-01 Brian Maranville adding fileinfo to metadata
+    | 2026-11-19 Jonathan Gaudet - added patch data by batch
     """
     from reductus.dataflow.fetch import url_get
     from .loader import readVSANSNexuz
@@ -104,7 +110,7 @@ def _LoadVSANS(filelist=None, check_timestamps=True):
         path, mtime, entries = fileinfo['path'], fileinfo.get('mtime', None), fileinfo.get('entries', None)
         name = basename(path)
         fid = BytesIO(url_get(fileinfo, mtime_check=check_timestamps))
-        entries = readVSANSNexuz(name, fid)
+        entries = readVSANSNexuz(name, fid, raw_patches=raw_patches)
         for entry in entries:
             if fileinfo['path'].endswith("DIV.h5"):
                 print('div file...')
@@ -120,7 +126,7 @@ def _LoadVSANS(filelist=None, check_timestamps=True):
 
 @nocache
 @module
-def LoadVSANS(filelist=None, check_timestamps=True, load_data=True):
+def LoadVSANS(filelist=None, check_timestamps=True, load_data=True, apply_attenuation=True, apply_monitor_norm=True,apply_dead_time=True,mon0=1e8, raw_patches=None):
     """
     loads a data file into a VSansData obj and returns that. (uses cached values)
 
@@ -132,12 +138,23 @@ def LoadVSANS(filelist=None, check_timestamps=True, load_data=True):
 
     load_data (bool): include the data in the load
 
+    apply_attenuation (bool): whether to apply attenuation correction
+
+    apply_monitor_norm (bool): whether to normalize data to monitor counts
+
+    apply_dead_time (bool): whether to apply dead time correction
+
+    mon0 (float): target monitor value for normalization (default: 1e8)
+
+    raw_patches (str): Override NeXus HDF5 fields in memory without editing raw files. Enter path: value pairs separated by new lines or commas (e.g., DAS_logs/backPolarization/opacityAt1Ang: 1.28). Leading entry/ prefixes are optional.
+
     **Returns**
 
     output (raw[]): all the entries loaded.
 
     | 2018-10-30 Brian Maranville
     | 2020-09-30 Brian Maranville adding option to not load data
+    | 2026-11-19 Jonathan Gaudet - added patch data by batch
     """
 
     from reductus.dataflow.calc import process_template
@@ -157,11 +174,27 @@ def LoadVSANS(filelist=None, check_timestamps=True, load_data=True):
     template = Template(**template_def)
     output = []
     for fi in filelist:
-        config = {"0": {"filelist": [fi], "check_timestamps": check_timestamps, "load_data": load_data}}
+        config = {"0": {"filelist": [fi], "check_timestamps": check_timestamps, "load_data": load_data, "raw_patches": raw_patches}}
         nodenum = 0
         terminal_id = "output"
         retval = process_template(template, config, target=(nodenum, terminal_id))
-        output.extend(retval.values)
+
+        loaded_entries = retval.values
+
+        for sample in loaded_entries:
+            if load_data and sample is not None:
+                if apply_dead_time:
+                    sample = correct_dead_time(sample)
+
+                if apply_attenuation:
+                    sample = correct_attenuation(sample)
+
+                if apply_monitor_norm:
+                    target_mon0 = 1e8 if mon0 is None else float(mon0)
+                    sample = monitor_normalize_raw(sample, mon0=target_mon0)
+
+            output.append(sample)
+
 
     return output
 
@@ -199,7 +232,7 @@ def addSimple(data):
 
 @cache
 @module
-def LoadVSANSHe3(filelist=None, check_timestamps=True):
+def LoadVSANSHe3(filelist=None, check_timestamps=True, raw_patches=None):
     """
     loads a data file into a VSansData obj and returns that.
 
@@ -209,11 +242,15 @@ def LoadVSANSHe3(filelist=None, check_timestamps=True):
     
     check_timestamps (bool): verify that timestamps on file match request
 
+    raw_patches (str): Override NeXus HDF5 fields in memory without editing raw files. Enter path: value pairs separated by new lines or commas (e.g., DAS_logs/backPolarization/opacityAt1Ang: 1.28). Leading entry/ prefixes are optional.
+
+
     **Returns**
 
     output (raw[]): all the entries loaded.
 
     2018-04-29 Brian Maranville
+    | 2026-11-19 Jonathan Gaudet - added patch data by batch
     """
     from reductus.dataflow.fetch import url_get
     from .loader import readVSANSNexuz, he3_metadata_lookup
@@ -224,7 +261,7 @@ def LoadVSANSHe3(filelist=None, check_timestamps=True):
         path, mtime, entries = fileinfo['path'], fileinfo.get('mtime', None), fileinfo.get('entries', None)
         name = basename(path)
         fid = BytesIO(url_get(fileinfo, mtime_check=check_timestamps))
-        entries = readVSANSNexuz(name, fid, metadata_lookup=he3_metadata_lookup)
+        entries = readVSANSNexuz(name, fid, metadata_lookup=he3_metadata_lookup, raw_patches=raw_patches)
         data.extend(entries)
 
     return data
@@ -232,7 +269,7 @@ def LoadVSANSHe3(filelist=None, check_timestamps=True):
 
 @nocache
 @module
-def LoadVSANSHe3Parallel(filelist=None, check_timestamps=True):
+def LoadVSANSHe3Parallel(filelist=None, check_timestamps=True, raw_patches=None):
     """
     loads a data file into a VSansData obj and returns that.
 
@@ -242,12 +279,16 @@ def LoadVSANSHe3Parallel(filelist=None, check_timestamps=True):
     
     check_timestamps (bool): verify that timestamps on file match request
 
+    raw_patches (str): Override NeXus HDF5 fields in memory without editing raw files. Enter path: value pairs separated by new lines or commas (e.g., DAS_logs/backPolarization/opacityAt1Ang: 1.28). Leading entry/ prefixes are optional.
+
+
     **Returns**
 
     output (raw[]): all the entries loaded.
 
     | 2018-04-29 Brian Maranville
     | 2019-11-20 Brian Maranville changed metadata list
+    | 2026-23-11 Jonathan Gaudet - added mass patch data
     """
 
     from reductus.dataflow.calc import process_template
@@ -268,7 +309,7 @@ def LoadVSANSHe3Parallel(filelist=None, check_timestamps=True):
     output = []
     for fi in filelist:
         #config = {"0": {"filelist": [{"path": fi["path"], "source": fi["source"], "mtime": fi["mtime"]}]}}
-        config = {"0": {"filelist": [fi]}}
+        config = {"0": {"filelist": [fi], "check_timestamps": check_timestamps, "raw_patches": raw_patches}}
         nodenum = 0
         terminal_id = "output"
         retval = process_template(template, config, target=(nodenum, terminal_id))
@@ -561,13 +602,13 @@ def patch(data, patches=None):
 
     **Inputs**
 
-    data (raw): datafiles with metadata to patch
+    data (raw[]): datafiles with metadata to patch
 
     patches (patch_metadata[]:run.filename): patches to be applied, with run.filename used as unique key
 
     **Returns**
 
-    patched (raw): datafiles with patched metadata
+    patched (raw[]): datafiles with patched metadata
 
     2019-07-26 Brian Maranville
     """
@@ -628,6 +669,7 @@ def calculate_XY(raw_data, solid_angle_correction=True):
     | 2019-09-19 Added monitor normalization
     | 2019-09-22 Separated monitor and dOmega norm
     | 2020-10-02 Brian Maranville ignore back detector when data missing
+    | 2026-10-08 Jonathan Gaudet adapted how to read variance if set prior to calculate_xy
     """
     from .vsansdata import VSansDataRealSpace, short_detectors
     from collections import OrderedDict
@@ -639,8 +681,17 @@ def calculate_XY(raw_data, solid_angle_correction=True):
         detname = 'detector_{short_name}'.format(short_name=sn)
         det = deepcopy(raw_data.detectors[detname])
 
-        dimX = int(det['pixel_num_x']['value'][0])
-        dimY = int(det['pixel_num_y']['value'][0])
+        data = det.get('data', {}).get('value', None)
+        if data is None:
+            continue
+        dimX, dimY = data.shape[-2:]
+        expected_dimX = int(det['pixel_num_x']['value'][0])
+        expected_dimY = int(det['pixel_num_y']['value'][0])
+        if dimX != expected_dimX:
+            warnings.warn(f"shape[0] of loaded array ({dimX}) does not match expected shape ({expected_dimX})")
+        if dimY != expected_dimY:
+            warnings.warn(f"shape[1] of loaded array ({dimY}) does not match expected shape ({expected_dimY})")
+
         z_offset = det.get('setback', {"value": [0.0]})['value'][0]
         z = det['distance']['value'][0] + z_offset
 
@@ -667,14 +718,16 @@ def calculate_XY(raw_data, solid_angle_correction=True):
             realDistY =  0.5 * y_pixel_size
 
             data = det['data']['value']
-            if 'linear_data_error' in det and 'value' in det['linear_data_error']:
-                data_variance = np.sqrt(det['linear_data_error']['value'])
+            if 'variance' in det['data']:
+                data_variance = det['data']['variance']
+            elif 'linear_data_error' in det and 'value' in det['linear_data_error']:
+                data_variance = det['linear_data_error']['value']  #it was np.sqrt here before, but not correct?
             else:
-                data_variance = data
+                data_variance = data.copy()
             udata = Uncertainty(data, data_variance)
 
         else:
-            
+
             orientation = det['tube_orientation']['value'][0].decode().upper()
             coeffs = det['spatial_calibration']['value']
             lateral_offset = 0
@@ -684,7 +737,7 @@ def calculate_XY(raw_data, solid_angle_correction=True):
             panel_gap = det['panel_gap']['value'][0]/10.0 # mm to cm
             if (orientation == "VERTICAL"):
                 x_pixel_size = det['x_pixel_size']['value'][0] / 10.0 # mm to cm
-                y_pixel_size = coeffs[1][0] / 10.0 # mm to cm 
+                y_pixel_size = coeffs[1][0] / 10.0 # mm to cm
                 lateral_offset = det['lateral_offset']['value'][0] # # already cm
 
             else:
@@ -694,45 +747,47 @@ def calculate_XY(raw_data, solid_angle_correction=True):
 
             #solid_angle_correction = z*z / 1e6
             data = det['data']['value']
-            if 'linear_data_error' in det and 'value' in det['linear_data_error']:
-                data_variance = np.sqrt(det['linear_data_error']['value'])
+            if 'variance' in det['data']:
+                data_variance = det['data']['variance']
+            elif 'linear_data_error' in det and 'value' in det['linear_data_error']:
+                data_variance = det['linear_data_error']['value']  # it was np.sqrt here before, but not correct?
             else:
-                data_variance = data
+                data_variance = data.copy()
             udata = Uncertainty(data, data_variance)
             position_key = sn[-1]
             if position_key == 'T':
-                # FROM IGOR: (q,p = 0 for lower-left pixel) 
+                # FROM IGOR: (q,p = 0 for lower-left pixel)
                 # if(cmpstr("T",detStr[1]) == 0)
-                #   data_realDistY[][] = tube_width*(q+1/2) + offset + gap/2		
+                #   data_realDistY[][] = tube_width*(q+1/2) + offset + gap/2
                 #   data_realDistX[][] = coefW[0][q] + coefW[1][q]*p + coefW[2][q]*p*p
                 realDistX =  coeffs[0][0]/10.0 # to cm
                 realDistY =  0.5 * y_pixel_size + vertical_offset + panel_gap/2.0
-            
+
             elif position_key == 'B':
-                # FROM IGOR: (q,p = 0 for lower-left pixel) 
+                # FROM IGOR: (q,p = 0 for lower-left pixel)
                 # if(cmpstr("B",detStr[1]) == 0)
                 #   data_realDistY[][] = offset - (dimY - q - 1/2)*tube_width - gap/2
                 #   data_realDistX[][] = coefW[0][q] + coefW[1][q]*p + coefW[2][q]*p*p
                 realDistX =  coeffs[0][0]/10.0
                 realDistY =  vertical_offset - (dimY - 0.5)*y_pixel_size - panel_gap/2.0
-                
+
             elif position_key == 'L':
-                # FROM IGOR: (q,p = 0 for lower-left pixel) 
+                # FROM IGOR: (q,p = 0 for lower-left pixel)
                 # if(cmpstr("L",detStr[1]) == 0)
                 #   data_realDistY[][] = coefW[0][p] + coefW[1][p]*q + coefW[2][p]*q*q
                 #   data_realDistX[][] = offset - (dimX - p - 1/2)*tube_width - gap/2
                 realDistX =  lateral_offset - (dimX - 0.5)*x_pixel_size - panel_gap/2.0
                 realDistY =  coeffs[0][0]/10.0
-                
+
             elif position_key == 'R':
-                # FROM IGOR: (q,p = 0 for lower-left pixel) 
+                # FROM IGOR: (q,p = 0 for lower-left pixel)
                 #   data_realDistY[][] = coefW[0][p] + coefW[1][p]*q + coefW[2][p]*q*q
                 #   data_realDistX[][] = tube_width*(p+1/2) + offset + gap/2
                 realDistX =  x_pixel_size*(0.5) + lateral_offset + panel_gap/2.0
                 realDistY =  coeffs[0][0]/10.0
 
         #x_pos = size_x/2.0 # place panel with lower-right corner at center of view
-        #y_pos = size_y/2.0 # 
+        #y_pos = size_y/2.0 #
         x0_pos = realDistX - beam_center_x # then move it the 'real' distance away from the origin,
         y0_pos = realDistY - beam_center_y # which is the beam center
 
@@ -837,6 +892,46 @@ def monitor_normalize(qdata, mon0=1e8):
         output.detectors[d]['data'] *= mon0/umon
     return output
 
+@module
+def monitor_normalize_raw(rawdata, mon0=1e8):
+    """"
+    Given a SansData object, normalize the data to the provided monitor
+
+    **Inputs**
+
+    rawdata (raw): data in
+
+    mon0 (float): provided monitor
+
+    **Returns**
+
+    output (raw): corrected for monitor counts
+    2026-10-08  Jonathan Gaudet
+    """
+    output = deepcopy(rawdata)
+
+    monitor = float(output.metadata['run.moncnt'])
+    scale_factor = mon0 / monitor
+
+    for det_name, det in output.detectors.items():
+        if "data" not in det:
+            continue
+
+        #Read detector counts of that detector
+        raw_counts = np.array(det["data"]["value"], dtype=float)
+
+        #Read variance or create if not set
+        if "variance" in det["data"] and det["data"]["variance"] is not None:
+            raw_variance = np.array(det["data"]["variance"], dtype=float)
+        else:
+            raw_variance = np.copy(raw_counts)
+
+        #normalizing intensity
+        det["data"]["value"] = raw_counts * scale_factor
+        det["data"]["variance"] = raw_variance * (scale_factor ** 2)
+
+    return output
+
 @cache
 @module
 def correct_detector_sensitivity(data, sensitivity, exclude_back_detector=True):
@@ -875,18 +970,21 @@ def correct_detector_sensitivity(data, sensitivity, exclude_back_detector=True):
 
 @nocache
 @module   
-def calculate_Q(realspace_data):
+def calculate_Q(realspace_data, solid_angle_shadow=True):
     """
     Calculates Q values (Qx, Qy) from realspace coordinates and wavelength
      **Inputs**
 
     realspace_data (realspace): datafiles in realspace X,Y coordinates
 
+    solid_angle_shadow (bool): Divide by solid angle shadow
+
     **Returns**
 
     QxQy_data (qspace): datafiles with Q information
 
     2018-04-27 Brian Maranville
+    2023-10-13 Jonathan Gaudet - added Q-resolution and shadow effect on solid angle correction
     """
     from .vsansdata import VSansDataQSpace, short_detectors
     from collections import OrderedDict
@@ -895,6 +993,18 @@ def calculate_Q(realspace_data):
     wavelength = metadata['resolution.lmda']
     delta_wavelength = metadata['resolution.dlmda']
     new_detectors = OrderedDict()
+
+    #gravitational constant drop (g*m^2/2*h^2) in Ang^-2*cm^-2
+    g_const = 3.1331e-9
+
+    k0= ( 2.0 * np.pi ) / wavelength
+
+    sigma_rel_lambda = delta_wavelength / (2.0 * np.sqrt(2.0 * np.log(2.0)))
+
+    L1 = metadata['resolution.ap12dis']  # Source to sample aperture distance (cm)
+    R1 = metadata['resolution.ap1'] / 2.0  # Source aperture radius (cm)
+    R2 = metadata['resolution.ap2'] / 2.0
+
     #print(r.detectors)
     for sn in short_detectors:
         detname = 'detector_{short_name}'.format(short_name=sn)
@@ -904,20 +1014,68 @@ def calculate_Q(realspace_data):
         X = det['X']
         Y = det['Y']
         z = det['Z']
+        dX = det['dX']
+        dY = det['dY']
+
         r = np.sqrt(X**2+Y**2)
-        theta = np.arctan2(r, z)/2 #remember to convert L2 to cm from meters
-        q = (4*np.pi/wavelength)*np.sin(theta)
+
+        twotheta = np.arctan2(r, z)
+        theta = twotheta/2.0 #remember to convert L2 to cm from meters
+        q = (4.0 * np.pi /wavelength)*np.sin(theta)
         phi = np.arctan2(Y, X)
         # need to add qz... and qx and qy are really e.g. q*cos(theta)*sin(alpha)...
         # qz = q * sin(theta)
         qx = q * np.cos(theta) * np.cos(phi)
         qy = q * np.cos(theta) * np.sin(phi)
         qz = q * np.sin(theta)
+
+        #wavelength spread on Q-resolution
+        var_Qx_wv = (qx * sigma_rel_lambda) ** 2
+        var_Qy_wv = (qy * sigma_rel_lambda) ** 2
+
+        # Pixel size contribution to Q-resolution
+        k_spatial = (k0 / z) ** 2
+        var_Qx_det = k_spatial * ((dX ** 2) / 12.0)
+        var_Qy_det = k_spatial * ((dY ** 2) / 12.0)
+
+        # gravity effect on Q-resolution
+        dy_gravity = g_const * (wavelength ** 2) * z * (z + L1)
+        var_Qy_gravity = k_spatial * (2.0 * dy_gravity * sigma_rel_lambda) ** 2
+
+        #collimation effect (pin-hople) on Q-resolution
+        var_beam_spatial = (R1 ** 2) / (4.0 * L1 ** 2) + (R2 ** 2 / 4.0) * ((1.0 / L1) + (1.0 / z)) ** 2
+        var_Q_div = (k0 ** 2) * var_beam_spatial
+
+        # Combine resolution effects
+        dqx = np.sqrt(var_Qx_det + var_Qx_wv + var_Q_div)
+        dqy = np.sqrt(var_Qy_det + var_Qy_wv + var_Qy_gravity + var_Q_div)
+
         det['Qx'] = qx
         det['Qy'] = qy
         det['Qz'] = qz
         det['Q'] = q
+        det['dQx'] = dqx
+        det['dQy'] = dqy
         new_detectors[detname] = det
+
+        if solid_angle_shadow:
+            if sn == "B":
+                solid_angle_corr = np.cos(twotheta)**3
+                det['data'] /= solid_angle_corr
+            else:
+                orientation = det['tube_orientation']['value'][0].decode().upper()
+
+                if orientation == "VERTICAL":
+                    cos_theta_y = z / np.sqrt(Y**2 + z**2)
+                    solid_angle_corr = ( np.cos(twotheta)**2 ) * cos_theta_y
+                    det['data'] /= solid_angle_corr
+
+                elif orientation == "HORIZONTAL":
+                    cos_theta_x = z / np.sqrt(X**2 + z**2)
+                    solid_angle_corr = (np.cos(twotheta) ** 2) * cos_theta_x
+                    det['data'] /= solid_angle_corr
+
+
 
     output = VSansDataQSpace(metadata=metadata, detectors=new_detectors)
     return output
@@ -943,8 +1101,10 @@ def circular_av_new(qspace_data, q_min=None, q_max=None, q_step=None):
     I_Q (v1d[]): VSANS 1d data
 
     | 2019-10-29 Brian Maranville
+    | 2026-10-09 Jonathan Gaudet First shot at adding Q-resolution
     """
     from .vsansdata import short_detectors, VSans1dData
+    from .export_vsans import panel_geometry, DETECTORS_KEY
 
     output = []
     for sn in short_detectors:
@@ -961,9 +1121,16 @@ def circular_av_new(qspace_data, q_min=None, q_max=None, q_step=None):
 
         q_bins = np.arange(my_q_min, my_q_max+my_q_step, my_q_step)
         Q = (q_bins[:-1] + q_bins[1:])/2.0
-        dx = np.zeros_like(Q)
 
         mask = det.get('shadow_mask', np.ones_like(det['Q'], dtype=bool))
+
+        #Add info on Qs for Q-resolution calculation
+        Qx = det['Qx'][mask]
+        Qy = det['Qy'][mask]
+        dQx = det['dQx'][mask]
+        dQy = det['dQy'][mask]
+        Q_pixel = det['Q'][mask]
+        var_dQ = ((Qx * dQx) ** 2 + (Qy * dQy) ** 2) / (Q_pixel ** 2)
 
         # dq = data.dq_para if hasattr(data, 'dqpara') else np.ones_like(data.q) * q_step
         I, _bins_used = np.histogram(det['Q'][mask], bins=q_bins, weights=(det['data'].x)[mask])
@@ -983,6 +1150,11 @@ def circular_av_new(qspace_data, q_min=None, q_max=None, q_step=None):
         #Q_mean[Q_mean_norm > 0] /= Q_mean_norm[Q_mean_norm > 0]
         #ShadowFactor[Q_mean_norm > 0] /= Q_mean_norm[Q_mean_norm > 0]
 
+        #set Q-resolution
+        dQ_var_sum, _ = np.histogram(det['Q'][mask], bins=q_bins, weights=var_dQ)
+        dx = np.zeros_like(Q)
+        dx[nonzero_mask] = np.sqrt(dQ_var_sum[nonzero_mask] / I_norm[nonzero_mask])
+
         # calculate Q_var...
         # remarkably, the variance of a sum of normalized gaussians 
         # with variances v_i, displaced from the mean center by xc_i
@@ -995,7 +1167,11 @@ def circular_av_new(qspace_data, q_min=None, q_max=None, q_step=None):
         #Q_var, _ = np.histogram(data.meanQ[mask][Q_var_mask], bins=q_bins, weights=Q_var_contrib)
         #Q_var[Q_mean_norm > 0] /= Q_mean_norm[Q_mean_norm > 0]
 
-        canonical_output = VSans1dData(Q, I, dx, np.sqrt(I_var), xlabel="Q", vlabel="I", xunits="1/Ang", vunits="arb.", xscale="log", vscale="log", metadata={"title": sn})
+        # keep the instrument/sample metadata and this panel's geometry for export
+        metadata = deepcopy(qspace_data.metadata)
+        metadata["title"] = sn
+        metadata[DETECTORS_KEY] = [panel_geometry(sn, det)]
+        canonical_output = VSans1dData(Q, I, dx, np.sqrt(I_var), xlabel="Q", vlabel="I", xunits="1/Ang", vunits="arb.", xscale="log", vscale="log", metadata=metadata)
         output.append(canonical_output)
 
     return output
@@ -1212,3 +1388,1298 @@ def top_bottom_shadow(realspace_data, width=3, inplace=True):
             det['shadow_mask'] = shadow_mask
     
     return rd
+
+@cache
+@module
+def mask_edge_detectors(realspace_data, bin_edge=3, inplace=True):
+    """
+    Masks outer edge pixels (top, bottom, left, right) of all detector panels
+
+     **Inputs**
+
+    realspace_data (realspace): datafiles in qspace X,Y coordinates
+
+    bin_edge (int): Number of edge pixels to mask
+
+    inplace (bool): do the calculation in-place, modifying the input dataset
+
+    **Returns**
+
+    shadowed (realspace): datafiles in qspace X,Y coordinates with updated
+        shadow mask
+
+    2026-10-08 Jonathan Gaudet
+    """
+    rd = realspace_data if inplace else deepcopy(realspace_data)
+
+    if bin_edge <= 0:
+        return rd
+
+    for detname, det in rd.detectors.items():
+        # Get or initialize existing shadow mask
+        data_shape = det['data'].x.shape
+        shadow_mask = det.get('shadow_mask', np.ones(data_shape, dtype=bool))
+
+        # Adjust for oversampling so bin_edge corresponds to physical pixel units
+        oversampling = det.get('oversampling', 1)
+        effective_edge = int(bin_edge * oversampling)
+
+        dimX, dimY = data_shape
+
+        # Prevent index overflow if edge width exceeds panel size
+        edge_x = min(effective_edge, dimX // 2)
+        edge_y = min(effective_edge, dimY // 2)
+
+        if edge_x > 0:
+            # Mask Left & Right edges (X-axis boundary)
+            shadow_mask[:edge_x, :] = False
+            shadow_mask[-edge_x:, :] = False
+
+        if edge_y > 0:
+            # Mask Bottom & Top edges (Y-axis boundary)
+            shadow_mask[:, :edge_y] = False
+            shadow_mask[:, -edge_y:] = False
+
+        det['shadow_mask'] = shadow_mask
+
+    return rd
+
+def get_panel_data(data_obj, PANEL_KEY):
+
+    detectors = data_obj.detectors
+    det_map = {k.lower(): v for k, v in detectors.items()}
+
+    key_str = str(PANEL_KEY).lower()
+
+    if key_str in det_map:
+        det = det_map[key_str]
+    else:
+        raise KeyError(
+            f"Panel '{PANEL_KEY}' not found in detectors. Available: {list(detectors.keys())}"
+        )
+
+    if isinstance(det, dict) and "data" in det and det["data"] is not None:
+        panel_udata = det["data"]
+    elif hasattr(det, "data") and det.data is not None:
+        panel_udata = det.data
+    else:
+        raise KeyError(f"Panel '{PANEL_KEY}' does not contain valid panel data.")
+
+    raw_array = (
+        panel_udata.x if hasattr(panel_udata, "x") else panel_udata
+    )
+
+    return panel_udata, raw_array
+
+def get_panel_data_raw(rawdata, PANEL_KEY):
+    """Extract value and error arrays from a raw dataset panel and wrap in Uncertainty."""
+    detectors = rawdata.detectors
+    det_map = {k.lower(): v for k, v in detectors.items()}
+    key_str = str(PANEL_KEY).lower()
+
+    # TODO: This should suppress the back detector calculation if it isn't in the data file. This allows the calculation
+    #  to finish for now (though not necessarilly correctly)
+    det = det_map[key_str]
+    if (key_str not in det_map
+            or "data" not in det
+            or det["data"] is None
+            or "value" not in det["data"]
+            or det["data"]["value"] is None
+    ):
+        return Uncertainty([[1.0]], [[0.0]]), np.array([[1.0]], dtype=float)
+
+    vals = np.array(det["data"]["value"], dtype=float)
+
+    if "variance" in det["data"] and det["data"]["variance"] is not None:
+        vars_ = np.array(det["data"]["variance"], dtype=float)
+    elif "linear_data_error" in det and "value" in det["linear_data_error"]:
+        vars_ = np.array(det["linear_data_error"]["value"], dtype=float)
+    else:
+        vars_ = np.copy(vals)  # Poisson error variance = N
+
+    det["data"]["variance"] = vars_
+
+    return Uncertainty(vals, vars_), vals
+
+
+@module
+def calculate_vsans_transmission(in_beam, empty_beam, margin=5, PANEL_KEY = "detector_B"):
+    """
+    Calculate transmission from two data sets given the input detector (panel_key). It uses the moments routine to extract the integrated box (ROI).
+    Then it calculates the sum of intensity inside that box for both in_beam and empty_beam, and divides the value of in_beam by empty_beam.
+
+     **Inputs**
+
+    in_beam (raw): in_beam real spac, X, Y coordiantes
+
+    empty_beam (raw): empty_beam real spac, X, Y coordinates
+
+    margin {Box margin, width = 4*gauss_width + 2*margin:} (int): Extra margin
+    to add to automatically calculated peak width in x and y
+
+    PANEL_KEY (str): detector choice for transmission
+
+    **Returns**
+
+    output (params[]): calculated transmission for the integration area
+
+    2026-10-15 Jonathan Gaudet
+    """
+    import numpy as np
+    from .vsansdata import Parameters
+
+    in_udata, in_array = get_panel_data_raw(in_beam, PANEL_KEY)
+    empty_udata, empty_array = get_panel_data_raw(empty_beam, PANEL_KEY)
+
+    # find ROI using same routine as SANS
+    _, x, y, width_x, width_y = moments(empty_array)
+    center_x = x + 0.5
+    center_y = y + 0.5
+
+    xmin = int(max(0, np.floor(center_x - width_x * 2.0) - margin))
+    xmax = int(
+        min(
+            empty_array.shape[0] - 1, np.ceil(center_x + width_x * 2.0) + margin
+        )
+    )
+    ymin = int(max(0, np.floor(center_y - width_y * 2.0) - margin))
+    ymax = int(
+        min(
+            empty_array.shape[1] - 1, np.ceil(center_y + width_y * 2.0) + margin
+        )
+    )
+
+    # Sum the intensities pixel inside the ROI
+    I_in_beam = np.sum(in_udata[xmin: xmax + 1, ymin: ymax + 1])
+    I_empty_beam = np.sum(empty_udata[xmin: xmax + 1, ymin: ymax + 1])
+
+    # Calculate transmission
+    if not hasattr(I_in_beam, 'variance'):
+        I_in_beam = Uncertainty(I_in_beam, variance=I_in_beam)
+    if not hasattr(I_empty_beam, 'variance'):
+        I_empty_beam = Uncertainty(I_empty_beam, variance=I_empty_beam)
+
+    ratio = I_in_beam / I_empty_beam
+    ratio_val, ratio_var, ratio_err = ratio.x, ratio.variance, ratio.dx
+
+
+    # Build and return Parameters object
+    params_dict = {
+            "factor": ratio_val,
+            "factor_variance": ratio_var,
+            "factor_err": ratio_err,
+            "panel_used": PANEL_KEY,
+            "run.configuration": in_beam.metadata.get("run.configuration", ""),
+            "sample.description": in_beam.metadata.get("sample.description", ""),
+            "det.des_dis": in_beam.metadata.get("det.des_dis", 0.0),
+            "resolution.lmda": in_beam.metadata.get("resolution.lmda", 0.0),
+            "run.guide": in_beam.metadata.get("run.guide", ""),
+            "box_used": {"xmin": xmin, "xmax": xmax, "ymin": ymin, "ymax": ymax},
+    }
+
+    result = Parameters(params=params_dict)
+    output = [result]
+
+    return output
+
+def moments(data):
+    """Returns (height, x, y, width_x, width_y)
+    the gaussian parameters of a 2D distribution by calculating its
+    moments. Copied from sans steps """
+    total = data.sum()
+    X, Y = np.indices(data.shape)
+    x = (X*data).sum()/total
+    y = (Y*data).sum()/total
+    col = data[:, int(round(y))]
+    width_x = np.sqrt(np.abs((np.arange(col.size)-x)**2*col).sum()/col.sum())
+    row = data[int(round(x)), :]
+    width_y = np.sqrt(np.abs((np.arange(row.size)-y)**2*row).sum()/row.sum())
+    height = data.max()
+    return height, x, y, width_x, width_y
+
+@module
+def subtract_raw(sample, background):
+    """
+     Algebraic subtraction of two single dataset pixel by pixel. Assumed to be normalized by monitor prior!!!!
+
+     **Inputs**
+
+     sample (raw): a in (a-b) = c
+
+     background (raw): b in (a-b) = c, defaults to zero
+
+     **Returns**
+
+     output (raw): c in (a-b) = c
+
+     | 2026-10-15 Jonathan Gaudet
+     """
+    from reductus.dataflow.lib.err1d import sub
+
+    if sample is None:
+        return None
+
+    if background is None:
+        return deepcopy(sample)
+
+    output = deepcopy(sample)
+
+    for det_name, det in output.detectors.items():
+        if det_name in background.detectors:
+            bg_det = background.detectors[det_name]
+
+            if "data" not in det or "data" not in bg_det:
+                continue
+
+            sample_vals = np.array(det["data"]["value"], dtype=float)
+            if "variance" in det["data"] and det["data"]["variance"] is not None:
+                sample_var = np.array(det["data"]["variance"], dtype=float)
+            else:
+                sample_var = np.copy(sample_vals)
+
+            bg_vals = np.array(bg_det["data"]["value"], dtype=float)
+            if "variance" in bg_det["data"] and bg_det["data"]["variance"] is not None:
+                bg_var = np.array(bg_det["data"]["variance"], dtype=float)
+            else:
+                bg_var = np.copy(bg_vals)
+
+            subtraction, sub_var = sub(sample_vals,sample_var,bg_vals,bg_var)
+
+            det["data"]["value"] = subtraction
+            det["data"]["variance"] = sub_var
+
+    return output
+
+@module
+def multiply_raw(sample, factor_param):
+    """
+     Algebraic multiplication of a matrix by a constant. Assumed to be normalized by monitor prior!!!!
+
+     **Inputs**
+
+     sample (raw): matrix to multiply
+
+     factor_param (params[]?): factor to multiply matrix to
+
+     **Returns**
+
+     output (raw): output matrix M = factor * sample
+
+     | 2026-10-15 Jonathan Gaudet
+     """
+
+    from reductus.dataflow.lib.err1d import mul
+
+    if sample is None:
+        return None
+
+    if not factor_param:
+        return deepcopy(sample)
+
+    output=deepcopy(sample)
+
+    #Extract factor and variance from parameter object
+    p_obj = factor_param[0]
+    params = getattr(p_obj, "params", p_obj) if p_obj is not None else {}
+
+    val = float(params.get("factor", 1.0))
+    var_k = float(params.get("factor_variance", 0.0))
+
+    # Multiply raw arrays and propagate variance for each detector panel
+    for det_name, det in output.detectors.items():
+        if "data" in det and "value" in det["data"]:
+            vals = np.array(det["data"]["value"], dtype=float)
+
+            if "variance" in det["data"] and det["data"]["variance"] is not None:
+                sample_var = np.array(det["data"]["variance"], dtype=float)
+            else:
+                sample_var = np.copy(vals)
+
+            product, net_vars = mul(vals, sample_var, val, var_k)
+            det["data"]["value"] = product
+            det["data"]["variance"] = net_vars
+
+    return output
+
+@module
+def absolute_scaling(sample, open_beam, trans_sample, margin=5, PANEL_KEY='detector_B'):
+    """
+     perform absolute scaling of a particular data, which is assumed to have an empty already subtracted.
+     Both sample and open_beam should be already on the same monitor count.
+     Open_beam is also assumed to be corrected for attenuation.
+     Open beam should remain the raw and not pixel space unless you do not correct for solid angle.
+
+      **Inputs**
+
+     sample (realspace): in_beam real spac, X, Y coordiantes
+
+     open_beam (raw): empty_beam real spac, X, Y coordinates
+
+     trans_sample (params[]?): parameter dictionnary for transmission of the sample
+
+     margin {Box margin, width = 4*gauss_width + 2*margin:} (int): Extra margin
+     to add to automatically calculated peak width in x and y
+
+     PANEL_KEY (str): detector panel to do absolute scaling (transmission of open beam)
+
+     **Returns**
+
+     abs_data (realspace): calculated transmission for the integration area
+
+     2026-08-18 Jonathan Gaudet
+    """
+
+    if sample is None:
+        return None
+
+    if open_beam is None:
+        return sample
+
+
+    #extract transmission and variance from parameter list/dict
+    p_obj = trans_sample[0]
+    params = getattr(p_obj, "params", p_obj) if p_obj is not None else {}
+
+    T_sample = float(params.get("factor", 1.0))
+    T_sample_var = float(params.get("factor_variance", 0.0))
+
+    if T_sample <= 0:
+        raise ValueError(f"Sample transmission factor must be positive, got {T_sample}")
+
+    #Extract panel data and find direct beam center and its bounds
+    open_udata, open_array = get_panel_data_raw(open_beam, PANEL_KEY)
+
+    _, x, y, width_x, width_y = moments(open_array)
+    center_x = x + 0.5
+    center_y = y + 0.5
+
+    xmin = int(max(0, np.floor(center_x - width_x * 2.0) - margin))
+    xmax = int(
+        min(
+            open_array.shape[0] - 1, np.ceil(center_x + width_x * 2.0) + margin
+        )
+    )
+    ymin = int(max(0, np.floor(center_y - width_y * 2.0) - margin))
+    ymax = int(
+        min(
+            open_array.shape[1] - 1, np.ceil(center_y + width_y * 2.0) + margin
+        )
+    )
+
+    #integratation
+    flux_slice = open_udata[xmin: xmax + 1, ymin: ymax + 1]
+    flux = np.sum(flux_slice)
+
+    if hasattr(flux, "x"):
+        flux_val = float(flux.x)
+        flux_var = float(getattr(flux, "variance", flux_val))
+    else:
+        flux_val = float(flux)
+        flux_var = flux_val  # Poisson estimate if variance absent
+
+    if flux_val <= 0:
+        raise ValueError("Integrated open beam flux must be greater than zero.")
+
+    # sample thickness
+    raw_thk = sample.metadata.get("sample.thk", 1.0) #already converted in cm
+    dsam_cm = (float(raw_thk) if raw_thk else 1.0)
+
+    if dsam_cm <= 0:
+        dsam_cm = 0.1  # Default to 1 mm if input thickness = 0
+
+    # Compute flux and transmission with Uncertainty
+    u_flux = Uncertainty(flux_val, flux_var)
+    u_trans = Uncertainty(T_sample, T_sample_var)
+
+    #Compute scaling factor (no error on sample thick)
+    u_factor_abs = 1.0 / (u_flux * dsam_cm * u_trans)
+
+    # multiply data by scaling factor
+    abs_data = sample * u_factor_abs
+    abs_data.metadata["intensity.units"] = "1/cm"  # used for the NXcanSAS I units
+    abs_data.metadata["sample.trans"] = T_sample
+
+    return abs_data
+
+@cache
+@module
+def correct_attenuation(sample):
+    """
+    Divide by the attenuation factor from the lookup tables for the VSANS instrument
+
+    **Inputs**
+
+    sample (raw): VSANS measurement dataset
+
+    **Returns**
+
+    result (raw): attenuation-corrected measurement
+
+    | 2026-10-08 Jonathan Gaudet
+    """
+    from reductus.dataflow.lib.err1d import mul
+
+    if sample is None:
+        return None
+
+    result = deepcopy(sample)
+    attenNo = int(sample.metadata.get("run.atten", 0))
+
+    #shortcut if attenuator = 0
+    if attenNo == 0:
+        result.metadata.update({"run.attenuation_factor": 1.0, "run.attenuation_err": 0.0})
+        return result
+
+    #read attenuator table
+    table = sample.metadata["run.attenuatortable"]
+    table_error = sample.metadata["run.attenuatortableerrors"]
+    wavelength = float(sample.metadata["resolution.lmda"])
+
+    table_arr = np.asarray(table, dtype=float)
+    table_arr_err = np.asarray(table_error, dtype=float)
+
+    w_key = table_arr[:, 0]
+    w_key_err = table_arr_err[:, 0]
+
+    att_curve = table_arr[:, attenNo+1]
+    att_curve_err = table_arr_err[:, attenNo + 1]
+
+    # Interpolate attenuation factor and its error
+    att = float(np.interp(wavelength, w_key, att_curve))
+    att_error = float(np.interp(wavelength, w_key_err, att_curve_err))
+    var_att_error = att_error**2
+
+    scale_factor = 1.0 / att
+    var_scale = var_att_error / (att ** 4)
+
+    # record attenuation factor applied
+    result.metadata.update({
+        "run.attenuation_factor": att,
+        "run.attenuation_err": att_error,
+    })
+
+    # Apply inverse scale factor to detector panels
+    for det_name, det in result.detectors.items():
+        if "data" in det and "value" in det["data"]:
+            data = np.array(det["data"]["value"], dtype=float)
+
+            #Read if variance was added if not create it so uncertainty can be propagated
+            if "variance" in det["data"] and det["data"]["variance"] is not None:
+                var = np.array(det["data"]["variance"], dtype=float)
+            else:
+                var = np.copy(data)
+
+            multiplication, var_multi = mul(data,var,scale_factor,var_scale)
+            det["data"]["value"] = multiplication
+            det["data"]["variance"] = var_multi
+
+    return result
+
+
+@module
+def correct_dead_time(sample):
+    """
+    Correct for the detector recovery time after each detected event
+    (suppresses counts as count rate increases)
+
+    **Inputs**
+
+    sample (raw): data in
+
+    **Returns**
+
+    result (raw): corrected for dead time
+
+    2026-08-14 Jonathan Gaudet
+    """
+    from .vsansdata import short_detectors
+
+    if sample is None:
+        return None
+
+    result = sample.copy()
+
+    # extract counting time (seconds)
+    rtime = result.metadata["run.rtime"]
+    run_time = float(rtime["value"] if isinstance(rtime, dict) else rtime)
+
+
+    for sn in short_detectors:
+        detname = f"detector_{sn}"
+        if detname not in result.detectors:
+            continue
+
+        det = result.detectors[detname]
+
+        if "data" not in det or "dead_time" not in det:
+            continue
+
+
+        deadtime = det["dead_time"]["value"]
+
+        data = np.array(det["data"]["value"], dtype=float)
+
+        #Read or set variance so it can be propagated properly before calculate_XY
+        if "variance" in det["data"] and det["data"]["variance"] is not None:
+            var = np.array(det["data"]["variance"], dtype=float)
+        else:
+            var = np.copy(data)
+
+        if sn =="B":
+            total_counts = np.sum(data)
+            panel_count_rate = total_counts / run_time
+
+            tau_r = deadtime[0] * panel_count_rate
+
+            dscale = 1.0 / (1.0 - tau_r)
+            det["data"]["value"] = data * dscale
+            det["data"]["variance"] = var * (dscale ** 2)
+
+        else:
+
+            tube_orientation = det['tube_orientation']['value'][0].decode().upper()
+            dimX, dimY = data.shape[-2:]
+
+            if tube_orientation == "VERTICAL":
+                for t in range(dimX):
+                    tube_sum = np.sum(data[t,:])
+                    tau_r = deadtime[t] * (tube_sum/ run_time)
+                    dscale = 1.0 / (1.0 - tau_r)
+                    data[t,:] = data[t,:] * dscale
+                    var[t, :] = var[t, :] * (dscale ** 2)
+
+
+
+            else:
+                for t in range(dimY):
+                    tube_sum = np.sum(data[:,t])
+                    tau_r = deadtime[t] * (tube_sum/ run_time)
+                    dscale = 1.0 / (1.0 - tau_r)
+                    data[:,t] = data[:,t] * dscale
+                    var[:, t] = var[:, t] * (dscale ** 2)
+
+            det["data"]["value"] = data
+            det["data"]["variance"] = var
+
+    return result
+
+@module
+def sum_raw(data):
+    """
+        Naive addition of counts and monitor from different datasets,
+        assuming all datasets were taken under identical conditions
+        (except for count time)
+
+        Just adds together count time, counts and monitor.
+
+        Use metadata from first dataset for output.
+
+        **Inputs**
+
+        data (raw[]): measurements to be added together
+
+        **Returns**
+
+        sum (raw): sum of inputs
+
+        2026-08-31  Jonathan Gaudet
+        """
+
+    if not data:
+        return None
+
+    output = deepcopy(data[0])
+
+    #Set or read variance for both data[0].
+    for det_name, det in output.detectors.items():
+        if "data" in det and "value" in det["data"]:
+            vals = np.array(det["data"]["value"], dtype=float)
+            det["data"]["value"] = vals
+
+            if "variance" in det["data"] and det["data"]["variance"] is not None:
+                det["data"]["variance"] = np.array(det["data"]["variance"], dtype=float)
+            else:
+                det["data"]["variance"] = np.copy(vals)
+
+    for d in data[1:]:
+        # Sum detector panel values pixel by pixel
+        for det_name, det in output.detectors.items():
+            if det_name in d.detectors and "data" in det and "data" in d.detectors[det_name]:
+                target_data = det["data"]
+                source_data = d.detectors[det_name]["data"]
+
+                #needed if one detector is off (such as the back detector)
+                if "value" in target_data and "value" in source_data:
+                    #get data and variance
+                    s_vals = np.array(source_data["value"], dtype=float)
+
+                    if "variance" in source_data and source_data["variance"] is not None:
+                        s_var = np.array(source_data["variance"], dtype=float)
+                    else:
+                        s_var = np.copy(s_vals)
+
+                    #Add intensities and variances
+                    target_data["value"] += s_vals
+                    target_data["variance"] += s_var
+
+        # Sum monitor and runtime metadata
+        for key in ["run.moncnt", "run.rtime", "run.detcnt"]:
+            if key in output.metadata and key in d.metadata:
+                output.metadata[key] += d.metadata[key]
+
+    return output
+
+def calculate_analyzer_properties(rho0, delta_t, gamma, mu, t_glass):
+    """Calculate analyzer efficiency (Pol_eff) and 3He polarization (rho3He) at a given time t.
+
+    **Inputs**
+        mu (float): cell opacity
+
+        rho0 (float): initial 3He polarization at insertion time of the cell
+
+        Gamma (float):
+
+        deltaT (float): time difference from time for which rho_0 was determined ()
+
+        t_glass (float) : transmission of the empty glass cell
+
+    **Returns**
+        rho3he (float): The 3He polarization at given time
+
+        pol_eff (float): The analyzer efficiency at given time
+
+        t_unpolarized (float): Transmission of the cell for unpolarized beam
+    | 2026-09-23 Jonathan Gaudet
+    """
+    rho3he = rho0 * np.exp(-delta_t / gamma)
+    pol_eff = np.tanh(mu * rho3he)
+    t_unpolarized = t_glass * np.exp(-mu) * np.cosh(mu * rho3he)
+
+    return rho3he, pol_eff, t_unpolarized
+
+
+@module
+def flipper_sm_efficiency(trans_uu, trans_ud, trans_du, trans_dd, helium_par, block_beam, panel_key="detector_MR"):
+    """function calculates flipper and super-mirror efficiency
+
+    **Inputs**
+    trans_uu (raw): Transmission up-up
+
+    trans_ud (raw): Transmission up-down
+
+    trans_du (raw): Transmission down-up
+
+    trans_dd (raw): Transmission down-down
+
+    helium_par (params): List of parameters related to the He3 cells time decay (given by He_3Transmission routine)
+
+    block_beam (raw[]): block beam transmission
+
+    panel_key (str): detector panel choice
+
+    **Returns**
+
+    result (params): output parameters
+
+    | 2026-10-15 Jonathan Gaudet
+    """
+
+    from .vsansdata import Parameters
+
+    #Extract appropriate block beam for each transmission data
+    bb_uu = _get_block_beam_pol(trans_uu, block_beam)
+    bb_ud = _get_block_beam_pol(trans_ud, block_beam)
+    bb_du = _get_block_beam_pol(trans_du, block_beam)
+    bb_dd = _get_block_beam_pol(trans_dd, block_beam)
+
+    # Subtract blocked beam to all data
+    trans_uu_bgd = subtract_raw(trans_uu, bb_uu)
+    trans_ud_bgd = subtract_raw(trans_ud, bb_ud)
+    trans_du_bgd = subtract_raw(trans_du, bb_du)
+    trans_dd_bgd = subtract_raw(trans_dd, bb_dd)
+
+
+    # Generate transmission between uu/ud and dd/du to use to determine Psm and Psm_f
+    ratio_uu_ud = calculate_vsans_transmission(trans_uu_bgd, trans_ud_bgd, margin=5, PANEL_KEY=panel_key)
+    ratio_dd_du = calculate_vsans_transmission(trans_dd_bgd, trans_du_bgd, margin=5, PANEL_KEY=panel_key)
+
+    #extract the dictionary parameters for the cell (assumed only 1)
+    cells_dict = helium_par.params['cells']
+    cell_info = list(cells_dict.values())[0]
+    init_rho = cell_info['P0']
+    gamma = cell_info['Gamma']
+
+    #read the time that rho_0 was determined for the Cell and convert into hours
+    init_time = (cell_info['Insert_time'] / 1000.0) / 3600.0
+
+    # Calculate average time of a run relative to the initial He3 cell measurement (t0)
+    time_uu = get_avg_run_time(trans_uu) - init_time
+    time_ud = get_avg_run_time(trans_ud) - init_time
+    time_du = get_avg_run_time(trans_du) - init_time
+    time_dd = get_avg_run_time(trans_dd) - init_time
+
+    # extract He3 cell parameters
+    opacity1ang = float(_s(trans_uu.metadata['he3_back.opacity']))
+    wavelength = float(_s(trans_uu.metadata['resolution.lmda']))
+    mu = opacity1ang * wavelength
+    trans_glass = float(_s(trans_uu.metadata['he3_back.te']))
+
+
+    rhot_uu, pol_uu, t_uu = calculate_analyzer_properties(init_rho, time_uu, gamma, mu, trans_glass)
+    rhot_ud, pol_ud, t_ud = calculate_analyzer_properties(init_rho, time_ud, gamma, mu, trans_glass)
+    rhot_du, pol_du, t_du = calculate_analyzer_properties(init_rho, time_du, gamma, mu, trans_glass)
+    rhot_dd, pol_dd, t_dd = calculate_analyzer_properties(init_rho, time_dd, gamma, mu, trans_glass)
+
+
+    ratio_1 = ratio_uu_ud[0].params['factor'] * (t_ud / t_uu)
+    ratio_2 = ratio_dd_du[0].params['factor'] * (t_du / t_dd)
+
+    p_sm_f = (ratio_1 - 1.0) / (pol_uu + (ratio_1 * pol_ud))
+    p_sm = (ratio_2 - 1.0) / (pol_dd + (ratio_2 * pol_du))
+
+    params_dict = {
+            "P_sm_up": p_sm,
+            "P_sm_down": p_sm_f,
+    }
+
+    output = Parameters(params=params_dict)
+
+
+    return output
+
+
+def get_avg_run_time(data):
+    """function that provide average timestamp of a scan run
+
+        ***Inputs***
+
+        data (raw)  : scattering file
+
+        ***Returns***
+
+        avg time (params) : avg time of the scan run in hours
+
+    |      2026-09-23 Jonathan Gaudet
+    """
+    from datetime import datetime
+
+    t_start = datetime.fromisoformat(_s(data.metadata['start_time'])).timestamp()
+    t_end = datetime.fromisoformat(_s(data.metadata['end_time'])).timestamp()
+
+    return ((t_end + t_start) / 2) / 3600.0
+
+@module
+def spin_leakage_corr(data_uu, data_ud, data_du, data_dd, blocked_beam, flipper_par, helium_par):
+    """function that provides spin leakage correction to the 4 polarized cross-sections of a pol. sans experiment
+
+        **Inputs**
+
+        data_uu(raw[])  : scattering uu file(s)
+
+        data_ud(raw[])  : scattering ud file(s)
+
+        data_du(raw[])  : scattering du file(s)
+
+        data_dd(raw[])  : scattering dd file(s)
+
+        blocked_beam(raw[])  : blocked beam scattering file
+
+        flipper_par(params) : dictionary object containing P_sm_up, P_sm_down, gamma,rho0 and t0_cell (see flipper_sm_efficiency method)
+
+        helium_par(params) : dictionary object containing 3He cell parameters obtained from he3_transmission
+
+        **Returns**
+
+        corr_uu(raw)  : correct scattering uu file
+
+        corr_ud(raw) : corrected scattering ud file
+
+        corr_du(raw) : corrected scattering du file
+
+        corr_dd(raw) : corrected scattering dd file
+
+        | 2026-10-07 Jonathan Gaudet
+        """
+
+    # check that all list lengths are identical, which is what is assumed here for the workflow
+    if not (len(data_uu) == len(data_ud) == len(data_du) == len(data_dd)):
+        raise ValueError(
+            f"Input dataset list lengths must match! Got lengths: "
+            f"uu={len(data_uu)}, ud={len(data_ud)}, du={len(data_du)}, dd={len(data_dd)}"
+        )
+
+    p_sm_f = flipper_par.params['P_sm_up']
+    p_sm = flipper_par.params['P_sm_down']
+
+    epsilon_uu = (1.0 + p_sm_f) / 2.0
+    epsilon_ud = (1.0 - p_sm_f) / 2.0
+    epsilon_dd = (1.0 + p_sm) / 2.0
+    epsilon_du = (1.0 - p_sm) / 2.0
+
+    # 2. Extract He3 cell parameters from helium_par, which doesn't change with time
+    cell = helium_par.params['cells']
+    cell_info = list(cell.values())[0]
+    rho0 = cell_info['P0']
+    gamma = cell_info['Gamma']
+    t0_cell = (cell_info['Insert_time'] / 1000.0) / 3600.0
+
+
+    opacity1ang = float(_s(data_uu[0].metadata['he3_back.opacity']))
+    wavelength = float(_s(data_uu[0].metadata['resolution.lmda']))
+    mu = opacity1ang * wavelength
+    trans_glass = float(_s(data_uu[0].metadata['he3_back.te']))
+
+    corr_uu_list = []
+    corr_ud_list = []
+    corr_du_list = []
+    corr_dd_list = []
+
+    for i in range(len(data_uu)):
+        curr_uu = data_uu[i]
+        curr_ud = data_ud[i]
+        curr_du = data_du[i]
+        curr_dd = data_dd[i]
+
+        time_avg = (get_avg_run_time(curr_uu) + get_avg_run_time(curr_ud) + get_avg_run_time(curr_du) + get_avg_run_time(curr_dd)) / 4.0
+        time_avg = time_avg - t0_cell
+
+        rho3he, pol_eff, t_unpolarized = calculate_analyzer_properties(rho0, time_avg, gamma, mu, trans_glass)
+
+        t_maj  = trans_glass * np.exp(- mu * (1.0 - rho3he))
+        t_min = trans_glass * np.exp(-mu * (1.0 + rho3he))
+
+        matrix_corr = set_pol_corr_matrix(epsilon_uu,epsilon_ud,epsilon_dd,epsilon_du,t_maj,t_min)
+
+        # Extract appropriate block beam for each transmission data
+        bb_uu = _get_block_beam_pol(curr_uu, blocked_beam)
+        bb_ud = _get_block_beam_pol(curr_ud, blocked_beam)
+        bb_du = _get_block_beam_pol(curr_du, blocked_beam)
+        bb_dd = _get_block_beam_pol(curr_dd, blocked_beam)
+
+
+        d_corr_uu = subtract_raw(curr_uu, bb_uu)
+        d_corr_ud = subtract_raw(curr_ud, bb_ud)
+        d_corr_du = subtract_raw(curr_du, bb_du)
+        d_corr_dd = subtract_raw(curr_dd, bb_dd)
+
+        corr_datasets = [d_corr_uu, d_corr_ud, d_corr_du, d_corr_dd]
+
+        #Looping over all detector panels in VSANS datasets
+        for det_name, det_info in d_corr_uu.detectors.items():
+            all_present = all(
+                det_name in d.detectors and
+                "data" in d.detectors[det_name] and
+                "value" in d.detectors[det_name]["data"]
+                for d in corr_datasets
+            )
+
+            if not all_present:
+                continue
+
+            # Extract panel pixel intensity arrays for each cross-section
+            int_obs = [
+                np.asarray(d.detectors[det_name]["data"]["value"], dtype=float)
+                for d in corr_datasets
+            ]
+
+            # Calculate corrected intensities from the spin leakage correction matrix
+            int_corr = [
+                sum(matrix_corr[k, j] * int_obs[j] for j in range(4))
+                for k in range(4)
+            ]
+
+            # Assign corrected panel data back to each VSANS cross-section
+            for idx, d in enumerate(corr_datasets):
+                d.detectors[det_name]["data"]["value"] = int_corr[idx]
+
+        corr_uu_list.append(d_corr_uu)
+        corr_ud_list.append(d_corr_ud)
+        corr_du_list.append(d_corr_du)
+        corr_dd_list.append(d_corr_dd)
+
+    # Average time runs for each corrected cross-section
+    corr_uu = average_raw(corr_uu_list)
+    corr_ud = average_raw(corr_ud_list)
+    corr_du = average_raw(corr_du_list)
+    corr_dd = average_raw(corr_dd_list)
+
+    return corr_uu, corr_ud, corr_du, corr_dd
+
+def set_pol_corr_matrix(eps_uu, eps_ud, eps_dd, eps_du, tmaj, tmin):
+    """function returning matrix applied to correct for spin leakage at a fixed time
+       2026-09-23 Jonathan Gaudet"""
+
+    matrix_corr = np.array([
+                   [eps_uu * tmaj, eps_uu * tmin, eps_ud * tmaj, eps_ud * tmin],
+                   [eps_uu * tmin, eps_uu * tmaj, eps_ud * tmin, eps_ud * tmaj],
+                   [eps_du * tmaj, eps_du * tmin, eps_dd * tmaj, eps_dd * tmin],
+                   [eps_du * tmin, eps_du * tmaj, eps_dd * tmin, eps_dd * tmaj]
+                ], dtype=float)
+
+    return np.linalg.inv(matrix_corr)
+
+
+@module
+def extract_mag_nuc_components(data_uu, data_ud, data_du, data_dd, angle_width=30.0, q_step=0.001):
+    # TODO: absolute scaling to add
+    """
+    given the 4 spin-leakage corrected full pol crossections in pixels space, this routine extracts the nuclear and magnetic scattering components.
+    The magnetic components are separated in parallel and perpendicular to an applied (or only guide) field direction, which is assumed to be the x-axis,
+    lying horizontally within the detector. Uses PixelstoQ and Div routines. AngleWidth is a free parameter??
+
+    **Inputs**
+
+    data_uu(realspace)  : scattering uu file
+
+    data_ud(realspace)  : scattering ud file
+
+    data_du(realspace)  : scattering du file
+
+    data_dd(realspace)  : scattering dd file
+
+    angle_width (float) : angular width (in degrees) of the sector cuts performed to extract Mpar, Mperp, and N^2
+
+    q_step (float): step size in Q of the 1D intensity vs Q cuts obtained for different scattering components
+
+    **Returns**
+
+    data_uu_q (qspace): QxQy data files after spin leakage correction for Up-Up
+
+    data_ud_q (qspace): QxQy data files after spin leakage correction for Up-Up
+
+    data_du_q (qspace): QxQy data files after spin leakage correction for Up-Up
+
+    data_dd_q (qspace): QxQy data files after spin leakage correction for Up-Up
+
+    nuclear(v1d[])  : 1D I vs Q nuclear scattering (N^2)
+
+    mag_par(v1d[]) : 1D I vs Q magnetic parallel to field scattering component (M_par^2)
+
+    mag_perp(v1d[]) : 1D I vs Q magnetic perpendicular to field scattering component (M_perp^2)
+
+    2026-09-23 Jonathan Gaudet
+    """
+
+    data_uu_xy = calculate_XY(data_uu, True)
+    data_ud_xy = calculate_XY(data_ud, True)
+    data_du_xy = calculate_XY(data_du, True)
+    data_dd_xy = calculate_XY(data_dd, True)
+
+    data_uu_xy_sha = geometric_shadow(data_uu_xy, border_width=4.0, inplace=False)
+    data_ud_xy_sha = geometric_shadow(data_ud_xy, border_width=4.0, inplace=False)
+    data_du_xy_sha = geometric_shadow(data_du_xy, border_width=4.0, inplace=False)
+    data_dd_xy_sha = geometric_shadow(data_dd_xy, border_width=4.0, inplace=False)
+
+    data_uu_xy_sha2 = top_bottom_shadow(data_uu_xy_sha, width=3, inplace=True)
+    data_ud_xy_sha2 = top_bottom_shadow(data_ud_xy_sha, width=3, inplace=True)
+    data_du_xy_sha2 = top_bottom_shadow(data_du_xy_sha, width=3, inplace=True)
+    data_dd_xy_sha2 = top_bottom_shadow(data_dd_xy_sha, width=3, inplace=True)
+
+    data_uu_q = calculate_Q(data_uu_xy_sha2, solid_angle_shadow=True)
+    data_ud_q = calculate_Q(data_ud_xy_sha2, solid_angle_shadow=True)
+    data_du_q = calculate_Q(data_du_xy_sha2, solid_angle_shadow=True)
+    data_dd_q = calculate_Q(data_dd_xy_sha2, solid_angle_shadow=True)
+
+    nuc1_mean_mask = sector_cut(data_uu_q.copy(), [0.0, angle_width], mirror=False)
+    nuc2_mean_mask = sector_cut(data_dd_q.copy(), [0.0, angle_width], mirror=False)
+
+    nuc1_mean = circular_av_new(nuc1_mean_mask)
+    nuc2_mean = circular_av_new(nuc2_mean_mask)
+
+    mperp1_mean_mask = sector_cut(data_ud_q.copy(), [0.0, angle_width], mirror=False)
+    mperp2_mean_mask = sector_cut(data_du_q.copy(), [0.0, angle_width], mirror=False)
+    mperp3_mean_mask = sector_cut(data_ud_q.copy(), [90.0, angle_width], mirror=False)
+    mperp4_mean_mask = sector_cut(data_du_q.copy(), [90.0, angle_width], mirror=False)
+
+    mperp1_v1d = circular_av_new(mperp1_mean_mask)
+    mperp2_v1d = circular_av_new(mperp2_mean_mask)
+    mperp3_v1d = circular_av_new(mperp3_mean_mask)
+    mperp4_v1d = circular_av_new(mperp4_mean_mask)
+
+    mpar1_mean = circular_av_new(sector_cut(data_uu_q.copy(), [90.0, angle_width]))
+    mpar2_mean = circular_av_new(sector_cut(data_dd_q.copy(), [90.0, angle_width]))
+
+
+    # Determine global Q range across all cuts to guarantee matching array shapes
+    all_cuts = [
+        nuc1_mean,
+        nuc2_mean,
+        mperp1_v1d,
+        mperp2_v1d,
+        mperp3_v1d,
+        mperp4_v1d,
+        mpar1_mean,
+        mpar2_mean,
+    ]
+    q_all, _, _ = v1d_list_to_point_cloud(
+        [item for cut in all_cuts for item in cut]
+    )
+
+    q_min = q_all.min()
+    q_max = q_all.max()
+
+    nuclear = combine_sector_cuts_to_1d(
+        [nuc1_mean, nuc2_mean],
+        q_min=q_min,
+        q_max=q_max,
+        q_step=q_step,
+        title="Nuclear (N^2)",
+    )
+
+    mag_perp = combine_sector_cuts_to_1d(
+        [mperp1_v1d, mperp2_v1d, mperp3_v1d, mperp4_v1d],
+        scales=[0.5, 0.5, 1, 1],
+        q_min=q_min,
+        q_max=q_max,
+        q_step=q_step,
+        title="Magnetic Perpendicular (M_perp^2)",
+    )
+
+    uu_90_1d = combine_sector_cuts_to_1d(
+        [mpar1_mean],
+        scales=[1.0],
+        q_min=q_min,
+        q_max=q_max,
+        q_step=q_step,
+        title="UU 90 deg",
+    )
+    dd_90_1d = combine_sector_cuts_to_1d(
+        [mpar2_mean],
+        scales=[1.0],
+        q_min=q_min,
+        q_max=q_max,
+        q_step=q_step,
+        title="DD 90 deg",
+    )
+
+    #Calculate mag_par
+    mag_par = compute_mag_cross_term(uu_90_1d, dd_90_1d, nuclear)
+
+    return data_uu_q, data_ud_q, data_du_q, data_dd_q, nuclear, mag_par, mag_perp
+
+def v1d_list_to_point_cloud(v1d_list, scale=1.0):
+    """
+    Loops through each detector panel in circular_av_new output,
+    applies a scalar multiplier to intensity and variance, and returns flat 1D arrays.
+    """
+    q_pts, i_pts, var_pts = [], [], []
+
+    for panel in v1d_list:
+        q = panel.x
+        i = panel.v * scale
+        var = ((panel.dv) ** 2) * (scale ** 2)  # Var(c*I) = c^2 * Var(I)
+
+        valid = np.isfinite(q) & np.isfinite(i) & np.isfinite(var) & (var > 0)
+
+        q_pts.append(q[valid])
+        i_pts.append(i[valid])
+        var_pts.append(var[valid])
+
+    return np.concatenate(q_pts), np.concatenate(i_pts), np.concatenate(var_pts)
+
+def bin_data_cloud(
+    q_cloud,
+    i_cloud,
+    var_cloud,
+    q_min=None,
+    q_max=None,
+    q_step=0.001,
+    num_bins=100,
+):
+    q_min = q_cloud.min() if q_min is None else q_min
+    q_max = q_cloud.max() if q_max is None else q_max
+
+    bin_edges = np.arange(q_min, q_max + q_step, q_step)
+    q_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
+
+    weights = 1.0 / var_cloud
+
+    weighted_i_sum, _ = np.histogram(
+        q_cloud, bins=bin_edges, weights=i_cloud * weights
+    )
+    weight_sum, _ = np.histogram(q_cloud, bins=bin_edges, weights=weights)
+
+    nonzero = weight_sum > 0
+
+    i_binned = np.full_like(q_centers, np.nan)
+    di_binned = np.full_like(q_centers, np.nan)
+
+    i_binned[nonzero] = weighted_i_sum[nonzero] / weight_sum[nonzero]
+    di_binned[nonzero] = np.sqrt(1.0 / weight_sum[nonzero])
+
+    # RETURN THE FULL ALIGNED GRID (Do not drop NaNs here!)
+    return q_centers, i_binned, di_binned
+
+def combine_sector_cuts_to_1d(
+    v1d_cuts_list,
+    scales=None,
+    q_min=None,
+    q_max=None,
+    q_step=0.001,
+    title="Combined",
+):
+    if scales is None:
+        scales = [1.0] * len(v1d_cuts_list)
+
+    q_clouds, i_clouds, var_clouds = [], [], []
+
+    for v1d_list, scale in zip(v1d_cuts_list, scales):
+        q_c, i_c, var_c = v1d_list_to_point_cloud(v1d_list, scale=scale)
+        q_clouds.append(q_c)
+        i_clouds.append(i_c)
+        var_clouds.append(var_c)
+
+    q_master = np.concatenate(q_clouds)
+    i_master = np.concatenate(i_clouds)
+    var_master = np.concatenate(var_clouds)
+
+    q_final, i_final, di_final = bin_data_cloud(
+        q_master, i_master, var_master, q_min=q_min, q_max=q_max, q_step=q_step
+    )
+
+    template_panel = v1d_cuts_list[0][0]
+    result = template_panel._copy_with(i_final, di_final)
+    result.x = q_final
+    result.dx = np.zeros_like(q_final)
+    result.metadata["title"] = title
+
+    return [result]
+
+def compute_mag_cross_term(uu_90_1d, dd_90_1d, nuclear_1d):
+    uu_obj = uu_90_1d[0]
+    dd_obj = dd_90_1d[0]
+    nuc_obj = nuclear_1d[0]
+
+    A = np.asarray(dd_obj.v)
+    var_A = np.asarray(dd_obj.dv) ** 2
+
+    B = np.asarray(uu_obj.v)
+    var_B = np.asarray(uu_obj.dv) ** 2
+
+    N = np.asarray(nuc_obj.v)
+    var_N = np.asarray(nuc_obj.dv) ** 2
+
+
+    diff = A - B
+    num = diff**2
+    den = 16.0 * N
+
+    # Filter invalid/NaN points across A, B, and N simultaneously
+    valid = (N > 0) & np.isfinite(A) & np.isfinite(B) & np.isfinite(N)
+
+    y = np.full_like(A, np.nan)
+    dy = np.full_like(A, np.nan)
+
+    y[valid] = num[valid] / den[valid]
+
+    diff_sq = diff[valid] ** 2
+    nonzero_diff = diff_sq > 0
+
+    rel_var_num = np.zeros_like(diff_sq)
+    rel_var_num[nonzero_diff] = (
+        4.0 * (var_A[valid][nonzero_diff] + var_B[valid][nonzero_diff])
+    ) / diff_sq[nonzero_diff]
+
+    rel_var_den = var_N[valid] / (N[valid] ** 2)
+
+    dy[valid] = y[valid] * np.sqrt(rel_var_num + rel_var_den)
+
+    # Clean up NaNs from final result array before returning
+    final_mask = np.isfinite(y)
+
+    res_obj = nuc_obj._copy_with(y[final_mask], dy[final_mask])
+    res_obj.x = nuc_obj.x[final_mask]
+    res_obj.dx = np.zeros_like(res_obj.x)
+    res_obj.metadata["title"] = "Magnetic Cross-Term (M_cross^2)"
+
+    return [res_obj]
+
+def average_raw(data_list):
+    """
+    Averages normalized SANS datasets across multiple time runs and propagates
+    uncertainties (errors) in quadrature.
+    """
+    if not data_list:
+        return None
+
+    # Use the first dataset as a base template for metadata and structure
+    output = deepcopy(data_list[0])
+    num_runs = len(data_list)
+
+    if num_runs == 1:
+        return output
+
+    # Average intensity values across detector panels
+    for det_name, det in output.detectors.items():
+        if "data" in det and "value" in det["data"]:
+            # Stack intensity arrays: shape (N_runs, panel_pixels)
+            values_stack = np.array([
+                d.detectors[det_name]["data"]["value"]
+                for d in data_list
+            ], dtype=float)
+
+            # Compute mean intensity
+            det["data"]["value"] = np.mean(values_stack, axis=0)
+
+            # Propagate errors if present: sigma_avg = sqrt(sum(sigma_i^2)) / N
+            if "error" in det["data"]:
+                errors_stack = np.array([
+                    d.detectors[det_name]["data"]["error"]
+                    for d in data_list
+                ], dtype=float)
+                det["data"]["error"] = np.sqrt(np.sum(errors_stack ** 2, axis=0)) / num_runs
+
+    # Average monitor count and run time metadata
+    for key in ["run.moncnt", "run.rtime", "run.detcnt"]:
+        if key in output.metadata:
+            total_val = sum(d.metadata.get(key, 0.0) for d in data_list)
+            output.metadata[key] = total_val / num_runs
+
+    return output
+
+
+def _get_block_beam_pol(poldata, block_beam_input):
+    """Routine that extract appropriate block beam for input Poldata, which is assumed to be associated to
+      a single magnetic cross-section so either UU, UD, DU, or DD. First choice is the front and back selected spin state for BB is identical to the data,
+      the 2nd choice is if data measures a spin-flip (SF) then it tries to match a SF BB, while a NSF data matches a NSF BB.
+    """
+
+    # if no file then return
+    if not isinstance(block_beam_input, (list, tuple)):
+        return block_beam_input
+
+    # if only one input for block beam then associate to the pol data file right away
+    if len(block_beam_input) == 1:
+        return block_beam_input[0]
+
+    # Extract incoming and outgoing spin states for pol data
+    spin_in = poldata.metadata.get('polarization.front', None)
+    spin_out = poldata.metadata.get('polarization.back', None)
+
+    target_in = str(spin_in).strip().lower()[0] if spin_in else None
+    target_out = str(spin_out).strip().lower()[0] if spin_out else None
+
+    #loop over the list of block beam
+    i_o_equal = i_o_unequal = None
+    for bb in block_beam_input:
+        bb_in = bb.metadata.get('polarization.front', None)
+        bb_out = bb.metadata.get('polarization.back', None)
+        bb_in_str = str(bb_in).strip().lower()[0] if bb_in else None
+        bb_out_str = str(bb_out).strip().lower()[0] if bb_out else None
+
+        #look for perfect match if so then allocate
+        if bb_in_str == target_in and bb_out_str == target_out:
+            return bb
+        if target_in == target_out and bb_in_str == bb_out_str:
+            i_o_equal = bb
+        elif target_in != target_out and bb_in_str != bb_out_str:
+            i_o_unequal = bb
+    else:
+        # If no return, check the two other possibilities
+        for bb in (i_o_equal, i_o_unequal, block_beam_input[0]):
+            if bb:
+                return bb
+
+
+    # Return the first blocked beam within the list if metadata is missing or unmatched
+    return block_beam_input[0]

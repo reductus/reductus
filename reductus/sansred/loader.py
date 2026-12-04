@@ -4,73 +4,79 @@ SANS data loader
 
 Load SANS NeXus file into :mod:`sansred.sansdata` data structure.
 """
-import io
-from zipfile import ZipFile, is_zipfile
-from collections import OrderedDict
-import h5py
-
-from reductus.dataflow.lib import hzf_readonly_stripped as hzf
 from reductus.dataflow.lib import unit
 from reductus.dataflow.lib.h5_open import h5_open_zip
 
 from reductus.vsansred.loader import load_detector, load_metadata
-from reductus.vsansred.steps import _s, _b
 
 from .sansdata import SansData, RawSANSData
 
-metadata_lookup = OrderedDict([
-    ("run.filename", "DAS_logs/trajectoryData/fileName"),
-    ("analysis.intent", "DAS_logs/trajectoryData/intent"),
-    ("analysis.filepurpose", "DAS_logs/trajectoryData/filePurpose"),
-    ("det.des_dis", "DAS_logs/detectorPosition/desiredSoftPosition"),
-    ("det.dis", "DAS_logs/detectorPosition/softPosition"),
-    ("run.guide", "DAS_logs/guide/guide"),
-    ("sample.description", "DAS_logs/sample/description"), # overwritten on load
-    ("sample.labl", "DAS_logs/sample/description"), # compatibility
-    ("resolution.lmda", "instrument/monochromator/wavelength"),
-    ("resolution.dlmda", "instrument/monochromator/wavelength_error"),
-    ("det.beamx", "instrument/detector/beam_center_x"),
-    ("det.beamy", "instrument/detector/beam_center_y"),
-    ("det.bstop", "DAS_logs/beamStop/size"),
-    #("det.pixeloffsetx", "instrument/detector/x_offset"), # this is useless
-    ("det.pixelsizex", "instrument/detector/x_pixel_size"),
-    #("det.pixeloffsety", "instrument/detector/y_offset"), # this is also useless
-    ("det.pixelsizey", "instrument/detector/y_pixel_size"),
-    ("sample.name", "DAS_logs/sample/name"),
-    ("polarization.front", "DAS_logs/frontPolarization/direction"),
-    ("polarization.back", "DAS_logs/backPolarization/direction"),
-    ("polarization.backname", "DAS_logs/backPolarization/name"),
-    ("run.filePrefix", "DAS_logs/trajectoryData/filePrefix"),
-    ("run.instFileNum", "DAS_logs/trajectoryData/instFileNum"),
-    ("run.experimentScanID", "DAS_logs/trajectory/experimentScanID"),
-    ("run.instrumentScanID", "DAS_logs/trajectory/instrumentScanID"),
-    ("run.experimentPointID", "DAS_logs/trajectory/experimentPointID"),
-    ("run.pointnum", "DAS_logs/trajectoryData/pointNum"),
-    ("run.detcnt", "control/detector_counts"),
-    ("run.rtime", "control/count_time"),
-    ("run.moncnt", "control/monitor_counts"),
-    ("run.atten", "DAS_logs/counter/actualAttenuatorsDropped"),
-    ("analysis.groupid", "DAS_logs/trajectoryData/groupid"),
-    ("run.configuration", "DAS_logs/configuration/key"),
-    ("sample.thk", "DAS_logs/sample/thickness"),
-    ("adam.voltage", "DAS_logs/adam4021/voltage"),
-    ("sample.temp", "DAS_logs/temp/primaryNode/average_value"),
-    ("resolution.ap1", "DAS_logs/geometry/sourceAperture"),
-    ("resolution.ap2", "DAS_logs/geometry/externalSampleAperture"),
-    ("resolution.ap2Off", "instrument/sample_aperture/distance"),
-    ("resolution.ap12dis", "DAS_logs/geometry/sourceApertureToSampleAperture"),
-    ("sample.position", "DAS_logs/geometry/samplePositionOffset"),
-    ("electromagnet_lrm.field","DAS_logs/electromagnet_lrm/field"),
-    ("mag.value","DAS_logs/mag/value"),
-    ("acamplitude.voltage",  "DAS_logs/acAmplitude/voltage"),
-    ("waveformgenerator.frequency",  "DAS_logs/waveformGenerator/frequency"),
-    ("rfflipperpowersupply.voltage",  "DAS_logs/RFFlipperPowerSupply/actualVoltage/average_value"),
-    ("rfflipperpowersupply.frequency",  "DAS_logs/RFFlipperPowerSupply/frequency"),
-    ("huberRotation.softPosition",  "DAS_logs/huberRotation/softPosition"),
-    ("start_time","start_time"),
-    ("end_time","end_time"),
-    ("eventfile", "DAS_logs/areaDetector/eventFileName"),
-])
+metadata_lookup = {
+    "acamplitude.voltage": "DAS_logs/acAmplitude/voltage",
+    "adam.voltage": "DAS_logs/adam4021/voltage",
+    "analysis.groupid": "DAS_logs/trajectoryData/groupid",
+    "analysis.intent": ("DAS_logs/trajectoryData/intent", "reduction/intent"),
+    "analysis.filepurpose": "DAS_logs/trajectoryData/filePurpose",
+    "analysis.blocked_beam": "DAS_logs/sample/reduction.blocked_beam_reference",
+    "analysis.empty_cell": "DAS_logs/sample/reduction.empty_cell_reference",
+    "analysis.open_beam": "DAS_logs/sample/reduction.open_beam_reference",
+    "det.beamx": "instrument/detector/beam_center_x",
+    "det.beamy": "instrument/detector/beam_center_y",
+    "det.bstop": ("DAS_logs/beamStop/diameter", "DAS_logs/beamStop/size"),
+    "det.dead_time": "instrument/detector/dead_time",
+    "det.des_dis": "DAS_logs/detectorPosition/desiredSoftPosition",
+    "det.dis": "DAS_logs/detectorPosition/softPosition",
+    "det.pixelsizex": "instrument/detector/x_pixel_size",
+    "det.pixelsizey": "instrument/detector/y_pixel_size",
+    "electromagnet_lrm.field": "DAS_logs/electromagnet_lrm/field",
+    "end_time": "end_time",
+    "eventfile": "DAS_logs/areaDetector/eventFileName",
+    "huberRotation.softPosition": "DAS_logs/huberRotation/softPosition",
+    "instrument.name": "instrument/name",
+    "mag.value": "DAS_logs/mag/value",
+    "polarization.front": "DAS_logs/frontPolarization/direction",
+    "polarization.back": "DAS_logs/backPolarization/direction",
+    "polarization.backname": "DAS_logs/backPolarization/name",
+    "resolution.lmda": "instrument/monochromator/wavelength",
+    "resolution.dlmda": "instrument/monochromator/wavelength_error",
+    "resolution.ap1": "DAS_logs/geometry/sourceAperture",
+    "resolution.ap2": "DAS_logs/geometry/externalSampleAperture",
+    "resolution.ap2shape": "DAS_logs/geometry/externalSampleApertureShape",
+    "resolution.ap2height": "DAS_logs/geometry/externalSampleApertureHeight",
+    "resolution.ap2width": "DAS_logs/geometry/externalSampleApertureWidth",
+    "resolution.ap2Off": "instrument/sample_aperture/distance",
+    "resolution.ap12dis": "DAS_logs/geometry/sourceApertureToSampleAperture",
+    "rfflipperpowersupply.voltage": "DAS_logs/RFFlipperPowerSupply/actualVoltage/average_value",
+    "rfflipperpowersupply.frequency": "DAS_logs/RFFlipperPowerSupply/frequency",
+    "run.atten": "DAS_logs/counter/actualAttenuatorsDropped",
+    "run.atten_factors": ("instrument/attenuator/index_table", "DAS_logs/attenuator/index_table"),
+    "run.atten_factor_errors": ("instrument/attenuator/index_error_table", "DAS_logs/attenuator/index_error_table"),
+    "run.configuration": "DAS_logs/configuration/key",
+    "run.filename": "DAS_logs/trajectoryData/fileName",
+    "run.guide": "DAS_logs/guide/guide",
+    "run.filePrefix": "DAS_logs/trajectoryData/filePrefix",
+    "run.instFileNum": "DAS_logs/trajectoryData/instFileNum",
+    "run.instrument": "DAS_logs/experiment/instrument",
+    "run.experimentScanID": "DAS_logs/trajectory/experimentScanID",
+    "run.instrumentScanID": "DAS_logs/trajectory/instrumentScanID",
+    "run.experimentPointID": "DAS_logs/trajectory/experimentPointID",
+    "run.pointnum": "DAS_logs/trajectoryData/pointNum",
+    "run.detcnt": "control/detector_counts",
+    "run.rtime": "control/count_time",
+    "run.moncnt": "control/monitor_counts",
+    "run.monitor_normalization_factor": "instrument/beam_monitor_norm/saved_count",
+    "sample.description": "DAS_logs/sample/description",
+    "sample.labl": "DAS_logs/sample/description",
+    "sample.thk": "DAS_logs/sample/thickness",
+    "sample.mass": "DAS_logs/sample/mass",
+    "sample.name": "DAS_logs/sample/name",
+    "sample.temp": "DAS_logs/temp/primaryNode/average_value",
+    "sample.position": "DAS_logs/geometry/samplePositionOffset",
+    "sample.localID": "DAS_logs/sample/localID",
+    "sample.GroupID": ("DAS_logs/sample/UUID", "DAS_logs/sample/group_id"),
+    "start_time": "start_time",
+    "waveformgenerator.frequency": "DAS_logs/waveformGenerator/frequency",
+}
 
 unit_specifiers = {
     "det.dis": "cm",
@@ -119,18 +125,27 @@ def readSANSNexuz(input_file, file_obj=None, metadata_lookup=metadata_lookup):
     """
     datasets = []
     file = h5_open_zip(input_file, file_obj)
-    for entryname, entry in file.items():        
-        multiplicity = 1
-        for i in range(multiplicity):
-            metadata = load_metadata(entry, multiplicity, i, metadata_lookup=metadata_lookup, unit_specifiers=unit_specifiers)
-            #print(metadata)
-            detector_keys = ['detector']
-            detectors = dict([(k, load_detector(entry['instrument'][k])) for k in detector_keys])
-            metadata['entry'] = entryname
-            # hack to remove configuration from sample label (it is still stored in run.configuration)
-            metadata['sample.description'] = _s(metadata["sample.labl"]).replace(_s(metadata["run.configuration"]), "")
-            dataset = RawSANSData(metadata=metadata, detectors=detectors)
-            datasets.append(dataset)            
+    for entryname, entry in file.items():
+        metadata = load_metadata(
+            entry, 1, 0, metadata_lookup_table=metadata_lookup, unit_specifiers_table=unit_specifiers
+        )
+        # For easy matching, map the file ID to the file type for files used in reduction.
+        #  This will allow an easy mapping of the blocked_beam to the sample without modifying other code sections.
+        match metadata.get('analysis.intent', None):
+            case 'Blocked Beam':
+                metadata['analysis.blocked_beam'] = metadata['sample.localID']
+            case 'Empty Cell':
+                metadata['analysis.empty_cell'] = metadata['sample.localID']
+            case 'Open Beam':
+                metadata['analysis.open_beam'] = metadata['sample.localID']
+            case _:
+                pass
+        metadata['entry'] = entryname
+        metadata['sample.description'] = metadata["sample.labl"].replace(metadata["run.configuration"], "")
+        detector_keys = ['detector']
+        detectors = dict([(k, load_detector(entry['instrument'][k])) for k in detector_keys])
+        dataset = RawSANSData(metadata=metadata, detectors=detectors)
+        datasets.append(dataset)
 
     return datasets
 
