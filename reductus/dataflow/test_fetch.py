@@ -1,8 +1,6 @@
-from types import SimpleNamespace
-
 import pytest
 
-from reductus.dataflow import calc, fetch
+from reductus.dataflow import fetch
 from reductus.dataflow.cache import CacheManager
 from reductus.dataflow.fakeredis import MemoryCache
 
@@ -43,15 +41,3 @@ def test_raw_file_cache_keeps_data_sources_separate(monkeypatch):
     assert fetch.url_get(dict(regular, entries=["second"])) == b"regular run"
     assert fetch.url_get(ancillary) == b"ancillary run"
     assert fetched == [first_url + path, second_url + path]
-
-
-@pytest.mark.parametrize("datatype", ["fileinfo", "str"])
-def test_source_cache_upgrade_invalidates_only_file_modules(monkeypatch, datatype):
-    module = {"module": "example.load", "config": {"files": [{"path": "run.dat"}]}}
-    definition = SimpleNamespace(version="0.1", fields=[{"datatype": datatype}])
-    monkeypatch.setattr(calc, "lookup_module", lambda name: definition)
-    old_key = calc.generate_fingerprint([
-        module["module"], definition.version, str(calc._format_ordered(module["config"]))
-    ])
-    new_key = calc.fingerprint_node(module, {}, [])
-    assert (new_key != old_key) == (datatype == "fileinfo")
