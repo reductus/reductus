@@ -334,8 +334,11 @@ def fingerprint_node(module, node_config, inputs_fp):
     config = module.get('config', {}).copy()
     config.update(node_config)
     config_str = str(_format_ordered(config))
-    current_module_version = lookup_module(module['module']).version
-    parts = [module['module'], current_module_version, config_str] + inputs_fp
+    definition = lookup_module(module['module'])
+    parts = [module['module'], definition.version, config_str] + inputs_fp
+    if any(field.get('datatype') == 'fileinfo' for field in definition.fields):
+        # Old file-loading results may have used bytes cached for another source.
+        parts.append('file-source-cache-v2')
     return generate_fingerprint(parts)
 
 def generate_fingerprint(parts):
