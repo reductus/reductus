@@ -123,7 +123,7 @@ def _is_mask_file(fid, name=""):
 @module
 def LoadDIV(filelist=None, variance=0.0001):
     """
-    loads a DIV file (VAX format) into a SansData obj and returns that.
+    loads a DIV file (VAX or NeXuS format) into a SansData obj and returns that.
 
     **Inputs**
 
