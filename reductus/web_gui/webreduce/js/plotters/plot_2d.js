@@ -37,17 +37,21 @@ export async function show_plots_2d_multi(plotdata, plot_controls, target, old_p
   plot_controls.colormap.options = colormap_names;
 
   plot_controls.settingChange = function (setting_name, value) {
-    var o = mychart.options();
     let opt_name = 'show_' + setting_name;
-    o[opt_name] = value;
-    mychart.options(o).update();
+    if (typeof mychart[opt_name] === 'function') {
+      mychart[opt_name](value);
+    } else {
+      var o = mychart.options();
+      o[opt_name] = value;
+      mychart.options(o).update();
+    }
   }
 
   plot_controls.transformChange = function (axis, transform) {
     mychart[axis + 'transform'](transform);
   }
   plot_controls.colormapChange = function (colormap_name) {
-    var new_colormap = get_colormap(colormap_name, d3);
+    var new_colormap = get_colormap(colormap_name);
     mychart.colormap(new_colormap).redrawImage();
     mychart.colorbar.update();
   }
@@ -65,7 +69,7 @@ export async function show_plots_2d_multi(plotdata, plot_controls, target, old_p
       .aspect_ratio(aspect_ratio)
       .xlabel(data.xlabel)
       .ylabel(data.ylabel);
-    var new_colormap = get_colormap(plot_controls.colormap.value, d3);
+    var new_colormap = get_colormap(plot_controls.colormap.value);
     mychart.colormap(new_colormap);
     mychart.source_data(data.datasets);
     mychart.zoomScroll(true);
@@ -113,17 +117,21 @@ export function show_plots_2d(plotdata, plot_controls, target, old_plot) {
   plot_controls.colormap.options = colormap_names;
 
   plot_controls.settingChange = function (setting_name, value) {
-    var o = mychart.options();
     let opt_name = 'show_' + setting_name;
-    o[opt_name] = value;
-    mychart.options(o).update();
+    if (typeof mychart[opt_name] === 'function') {
+      mychart[opt_name](value);
+    } else {
+      var o = mychart.options();
+      o[opt_name] = value;
+      mychart.options(o).update();
+    }
   }
 
   plot_controls.transformChange = function (axis, transform) {
     mychart[axis + 'transform'](transform);
   }
   plot_controls.colormapChange = function (colormap_name) {
-    var new_colormap = get_colormap(colormap_name, d3);
+    var new_colormap = get_colormap(colormap_name);
     mychart.colormap(new_colormap).redrawImage();
     mychart.colorbar.update();
   }
@@ -142,7 +150,7 @@ export function show_plots_2d(plotdata, plot_controls, target, old_plot) {
       .dims(data.dims)
       .xlabel(data.xlabel)
       .ylabel(data.ylabel);
-    var new_colormap = get_colormap(plot_controls.colormap.value, d3);
+    var new_colormap = get_colormap(plot_controls.colormap.value);
     mychart.colormap(new_colormap);
     mychart.source_data(data.z[0]);
     mychart.zoomScroll(true);
