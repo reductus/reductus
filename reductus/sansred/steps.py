@@ -111,7 +111,7 @@ def _is_div_hdf5(fid, name=""):
 @module
 def LoadDIV(filelist=None, variance=0.0001):
     """
-    loads a DIV file (VAX format) into a SansData obj and returns that.
+    loads a DIV file (VAX or NeXuS format) into a SansData obj and returns that.
 
     **Inputs**
 
