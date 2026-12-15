@@ -2645,9 +2645,12 @@ def single_configuration(
 
     # Create a singular mask using all mask files available
     mask_data = _load_masks(mask_files)
-    mask_array = np.zeros_like(filelist[0].data.q, dtype=bool)
-    for mask in mask_files:
-        mask_array = np.logical_or(mask_array, mask.data)
+    if len(mask_data):
+        mask_array = np.zeros_like(mask_data[0].data.q, dtype=bool)
+        for mask in mask_data:
+            mask_array = np.logical_or(mask_array, mask.data)
+    else:
+        mask_array = None
 
     config = {"0": {"filelist": filelist}, "8": {"filelist": div_files}, "11": {"mask": mask_array}}
     terminal_id = "output"
