@@ -96,7 +96,7 @@ def url_get(fileinfo, mtime_check=DEFAULT_MTIME_CHECK):
         import requests
         # fingerprint the get, leaving off entries information:
         cache = get_cache()
-        fileinfo_minimal = {'path': path, 'mtime': mtime}
+        fileinfo_minimal = {'source': source, 'path': path, 'mtime': mtime}
         config_str = str(_format_ordered(fileinfo_minimal))
         fp = generate_fingerprint(("url_get", config_str))
         if cache.file_exists(fp):
