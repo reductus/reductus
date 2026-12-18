@@ -1069,6 +1069,9 @@ def _circular_average_igor(data, mask, bin_width=1):
     return Q, I, sigave, ncells, ddr, (bins, w_sub, p_sub)
 
 
+# Smallest intensity allowed in the IGOR circular average; keeps points visible on log plots
+MIN_INTENSITY = 1e-10
+
 @nocache
 @module
 def circular_av_new(data_sets, q_min=None, q_max=None, q_step=None, mask=None, dQ_method='none', bin_method='IGOR', bin_width=1):
@@ -2725,7 +2728,6 @@ def single_configuration(
                 view_step = int(view_step)
             except ValueError:
                 view_step = 0
-            terminal_id = "sample_scatt" if view_step == 1 else "output"
         case _:
             view_step = output_lookup_table[view_output]
 
