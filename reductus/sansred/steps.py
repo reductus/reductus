@@ -2658,36 +2658,24 @@ def single_configuration(
         ],
         "wires":
         [
-            {"source": [0, "output"], "target": [1, "rawdata"]},
             # IGOR applies the large-angle transmission correction to SAM and EMP
             # (with their own transmissions), but not to BGD, before subtracting
-            {"source": [1, "sample_scatt"], "target": [15, "sansdata"]},
-            {"source": [5, "output"], "target": [15, "trans"]},
-            {"source": [15, "output"], "target": [2, "subtrahend"]},
-            {"source": [1, "blocked_beam"], "target": [2, "minuend"]},
-            {"source": [1, "blocked_beam"], "target": [3, "minuend"]},
-            {"source": [1, "empty_trans"], "target": [14, "in_beam"]},
-            {"source": [1, "open_beam_trans"], "target": [14, "empty_beam"]},
-            {"source": [1, "empty_scatt"], "target": [16, "sansdata"]},
-            {"source": [14, "output"], "target": [16, "trans"]},
-            {"source": [16, "output"], "target": [3, "subtrahend"]},
-            {"source": [1, "sample_trans"], "target": [4, "in_beam"]},
-            {"source": [1, "empty_trans"], "target": [4, "empty_beam"]},
-            {"source": [1, "sample_trans"], "target": [5, "in_beam"]},
-            {"source": [1, "open_beam_trans"], "target": [5, "empty_beam"]},
-            {"source": [3, "output"], "target": [6, "data"]},
-            {"source": [4, "output"], "target": [6, "factor_param"]},
-            {"source": [2, "output"], "target": [7, "subtrahend"]},
-            {"source": [6, "output"], "target": [7, "minuend"]},
-            {"source": [7, "output"], "target": [9, "sansdata"]},
-            {"source": [8, "output"], "target": [9, "sensitivity"]},
-            {"source": [1, "open_beam_absolute"], "target": [10, "empty"]},
-            {"source": [5, "output"], "target": [10, "Tsam"]},
-            {"source": [8, "output"], "target": [10, "div"]},
-            {"source": [9, "output"], "target": [10, "sample"]},
+            {"source": [0, "output"], "target": [5, "subtrahend"]},
+            {"source": [1, "output"], "target": [4, "data"]},
+            {"source": [2, "output"], "target": [4, "factor_param"]},
+            {"source": [3, "output"], "target": [8, "Tsam"]},
+            {"source": [3, "output"], "target": [13, "trans"]},
+            {"source": [4, "output"], "target": [5, "minuend"]},
+            {"source": [5, "output"], "target": [7, "sansdata"]},
+            {"source": [6, "output"], "target": [7, "sensitivity"]},
+            {"source": [6, "output"], "target": [8, "div"]},
+            {"source": [7, "output"], "target": [8, "sample"]},
+            {"source": [8, "output"], "target": [9, "data"]},
+            {"source": [9, "output"], "target": [10, "data_sets"]},
             {"source": [10, "output"], "target": [11, "data"]},
-            {"source": [11, "output"], "target": [12, "data_sets"]},
-            {"source": [12, "output"], "target": [13, "data"]},
+            {"source": [12, "output"], "target": [14, "trans"]},
+            {"source": [13, "output"], "target": [0, "subtrahend"]},
+            {"source": [14, "output"], "target": [1, "subtrahend"]},
         ],
         "instrument": "ncnr.sans",
         "version": "1.0"
@@ -2695,23 +2683,34 @@ def single_configuration(
 
     template = Template(**template_def)
 
+    filelist = filelist or []
     div_files = [f for f in filelist if
-                 re.search("((DIV|div)(.(h5|hdf5|hdf))?)$", f['path']) is not None] if filelist else []
+                 re.search("((DIV|div)(.(h5|hdf5|hdf))?)$", f['path']) is not None]
     mask_files = [f for f in filelist if
-                  re.search("((MASK|mask)(.(h5|hdf5|hdf))?)$", f['path']) is not None] if filelist else []
-    # Remove div and mask files from the main filelist
-    filelist = [f for f in filelist if f not in div_files and f not in mask_files]
+                  re.search("((MASK|mask)(.(h5|hdf5|hdf))?)$", f['path']) is not None]
 
     # Create a singular mask using all mask files available
     mask_data = _load_masks(mask_files)
     if len(mask_data):
         mask_array = np.zeros_like(mask_data[0].data.q, dtype=bool)
-        for mask in mask_data:
-            mask_array = np.logical_or(mask_array, mask.data)
+        for mask_i in mask_data:
+            mask_array = np.logical_or(mask_array, mask_i.data)
     else:
         mask_array = None
 
-    config = {"0": {"filelist": filelist}, "8": {"filelist": div_files}, "11": {"mask": mask_array}}
+    config = {"6": {"filelist": div_files}, "9": {"mask": mask_array}}
+
+    # Sorted data are supplied directly to the unwired input terminals of the template nodes, by node number
+    external_inputs = {
+        "0": {"minuend": blocked_beam},
+        "1": {"minuend": blocked_beam},
+        "2": {"in_beam": sample_trans, "empty_beam": empty_trans},
+        "3": {"in_beam": sample_trans, "empty_beam": open_beam_trans},
+        "8": {"empty": open_beam_absolute},
+        "12": {"in_beam": empty_trans, "empty_beam": open_beam_trans},
+        "13": {"sansdata": sample_scatt},
+        "14": {"sansdata": empty_scatt},
+    }
     terminal_id = "output"
 
     output_lookup_table = {value.get("title", "None"):i for i, value in enumerate(template_def.get('modules', [{}]))}
