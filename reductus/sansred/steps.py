@@ -1121,7 +1121,7 @@ def circular_av_new(data_sets, q_min=None, q_max=None, q_step=None, mask=None, d
         mask = np.asarray(mask, dtype=bool) if mask is not None else None
         if mask is None:
             # If no mask is sent, remove the outer 2 pixels from the circular average
-            mask = np.zeros_like(data, dtype=bool)
+            mask = np.zeros(data.data.x.shape, dtype=bool)
             mask[3:-3, 3:-3] = True
 
         # calculate the change in q that corresponds to a change in pixel of 1
@@ -1151,6 +1151,9 @@ def circular_av_new(data_sets, q_min=None, q_max=None, q_step=None, mask=None, d
         else:
             Q, I, I_var, Q_mean, Q_mean_error, ShadowFactor = _circular_average_oversampled(
                 data, mask, q_min=q_min, q_max=q_max, q_step=q_step, dQ_method=dQ_method)
+
+        # Zero or negative intensities (including empty annuli) cannot be shown on a log plot
+        I = np.where(I > 0, I, MIN_INTENSITY)
 
         nominal_output_x = Sans1dData(Q, I, dx=Q_mean_error, dv=I_var, xlabel="Q", vlabel="I",
                             xunits="inv. A", vunits="neutrons")
@@ -2578,24 +2581,33 @@ def getPoissonUncertainty(y):
 
 @module
 def single_configuration(
-        filelist=None, view_step=13, view_output="Circular Averaged Data (Unmasked)", add_scatt=False, add_keyword='sample.labl', mask=None):
+        sample_scatt, blocked_beam, empty_scatt, sample_trans, empty_trans, open_beam_absolute, open_beam_trans,
+        filelist=None, view_step=11, view_output="Circular Averaged Data (Unmasked)", mask=None):
     """Single module to handle all data reduction for a single configuration in a single shot
 
     **Inputs**
 
-    filelist (fileinfo[]): All data files required to reduce files at a single configuration.
+    sample_scatt (sans2d[]): Sample Scattering from SuperLoadAndSortSANS
+
+    blocked_beam (sans2d[]): Blocked Beam from SuperLoadAndSortSANS
+
+    empty_scatt (sans2d[]): Empty Cell Scattering from SuperLoadAndSortSANS
+
+    sample_trans (sans2d[]): Sample Transmission from SuperLoadAndSortSANS
+
+    empty_trans (sans2d[]): Empty Cell Transmission from SuperLoadAndSortSANS
+
+    open_beam_absolute (sans2d[]): Open Beam Transmission used for absolute scaling calculations from SuperLoadAndSortSANS
+
+    open_beam_trans (sans2d[]): Open Beam Transmission used for transmission calculations from SuperLoadAndSortSANS
+
+    filelist (fileinfo[]): Detector sensitivity (DIV) and mask files used to reduce the data at this configuration.
 
     view_step {Reduction step} (int): Walk through each step of the reduction process to see the progress. A future update will remove this in favor
-        of a final report showing the entire reduction process. Currently, there steps 0 through 13 are available.
+        of a final report showing the entire reduction process. Currently, there steps 0 through 11 are available.
 
-    view_output {Display} (opt:Raw Data|Transmission Values|Absolute Scaling of 2D Data|2D Q Space|Circular Averaged Data (Unmasked)|Circular Averaged Data (Masked)|Other):
+    view_output {Display} (opt:Transmission Values|Absolute Scaling of 2D Data|2D Q Space|Circular Averaged Data (Unmasked)|Circular Averaged Data (Masked)|Other):
         What data would you like displayed?
-
-    add_scatt {Should scattering files be added together?} (bool): Should scattering files that share a metadata node
-        be added together?
-
-    add_keyword {Metadata node for adding data together} (opt:det.des_dis|sample.labl|sample.temp|adam.voltage): If scattering files should be added together,
-        what should the data have in common for adding.
 
     mask {The number of points to remove from the data} (range:x): Enter the number of points to trim from each end of the data.
         e.g. 0 and 1 will take a single point from the high-q region of the reduced data. Defaults to the entire range
@@ -2607,21 +2619,13 @@ def single_configuration(
     | 2026-04-24 Jeff Krzywon initial implementation
     | 2026-05-28 Jeff Krzywon API changes
     | 2026-10-20 Jeff Krzywon match IGOR: monitor normalization, attenuation, detector efficiency and large-angle T
+    | 2026-12-15 Jeff Krzywon loading and sorting moved to SuperLoadAndSortSANS; sorted data are now inputs
     """
     template_def = {
         "name": "loader_template",
         "description": "SANS compact reduction",
         "modules":
         [
-            {"x": 10, "y": 5, "title": "Raw Data", "module": "ncnr.sans.SuperLoadSANS",
-                "config": {
-                    "filelist": [], "do_det_eff": True, "do_deadtime": True, "deadtime": 3.4e-6,
-                    "do_mon_norm": True, "do_atten_correct": True, "mon0": 1e8, "check_timestamps": True
-                }
-             },
-            {"x": 10, "y": 65, "title": "Sorted Data", "module": "ncnr.sans.autosort",
-                "config": {"filelist": [], "subsort": add_keyword, "add_scattering": add_scatt}
-            },
             {"x": 200, "y": 5, "title": "BB Subtract from Sample", "module": "ncnr.sans.subtract"},
             {"x": 200, "y": 65, "title": "BB Subtract from Empty Cell", "module": "ncnr.sans.subtract"},
             {"x": 200, "y": 155, "title": "Empty Transmission", "module": "ncnr.sans.generate_transmission",
@@ -2726,7 +2730,7 @@ def single_configuration(
             view_step = output_lookup_table[view_output]
 
     target = (view_step, terminal_id) if view_step >= 0 else (None, None)
-    results = process_template(template, config, target=target)
+    results = process_template(template, config, target=target, external_inputs=external_inputs)
     data_list = results.values
     return data_list
 

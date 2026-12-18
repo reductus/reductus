@@ -14,6 +14,7 @@ from __future__ import print_function
 import sys
 
 import hashlib
+import pickle
 import contextlib
 from inspect import getsource
 
@@ -37,9 +38,15 @@ def find_calculated(template, config):
             for node, _ in enumerate(template.modules)]
 
 
-def process_template(template, config, target=(None, None)):
+def process_template(template, config, target=(None, None), external_inputs=None):
     """
     Evaluate the template.
+
+    *external_inputs* optionally supplies data to input terminals that have no
+    wire attached, as *{"node number": {"terminal id": [dataset, ...]}}*.  This
+    allows a template to be evaluated from inside a module whose own input
+    terminals feed the template.  The data are included in the node
+    fingerprints so that cached results are never reused for different inputs.
 
     If *target=(node number, "terminal id")* is specified, then only
     calculate the nodes required to evaluate the target.
@@ -56,7 +63,8 @@ def process_template(template, config, target=(None, None)):
     results = {}
     return_node, return_terminal = target
 
-    fingerprints = fingerprint_template(template, config)
+    external_inputs = external_inputs or {}
+    fingerprints = fingerprint_template(template, config, external_inputs)
     for node, input_wires in template.ordered(target=return_node):
         node_info = template.modules[node]
         module = lookup_module(node_info['module'])
@@ -69,6 +77,8 @@ def process_template(template, config, target=(None, None)):
         # have already been computed, but it simplifies the code for the
         # case where the return target is an input terminal.
         inputs = _get_inputs(results, input_wires, input_terminals)
+        for terminal_id, values in external_inputs.get(str(node), {}).items():
+            inputs[terminal_id].extend(values)
         if return_node == node and return_terminal in inputs:
             # We are returning inputs, so treat them as if it were outputs.
             # That means putting them into a bundle so that we can convert
@@ -298,11 +308,16 @@ def _do_action(module, **action_args):
         result = []
     return result
 
-def fingerprint_template(template, config):
+def fingerprint_template(template, config, external_inputs=None):
     """
     run the fingerprint operation on the whole template, returning
     the dict of fingerprints (one per output terminal)
+
+    *external_inputs* are data supplied directly to unwired input terminals
+    (see :func:`process_template`); a digest of each is added to the node
+    fingerprint.
     """
+    external_inputs = external_inputs or {}
     fingerprints = {}
     for node, inputs in template.ordered():
         # Get fingerprints for terminal inputs
@@ -312,6 +327,9 @@ def fingerprint_template(template, config):
             target_node, target_terminal = wire['target']
             source_fp = fingerprints[source_node]
             inputs_fp.extend([source_terminal, target_terminal, source_fp])
+        for terminal_id, values in sorted(external_inputs.get(str(node), {}).items()):
+            digest = hashlib.sha1(pickle.dumps(values)).hexdigest()
+            inputs_fp.extend(["external", terminal_id, digest])
 
         # Get field values
         node_config = config.get(str(node), {})
