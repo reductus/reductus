@@ -2480,6 +2480,65 @@ def SuperLoadSANS(filelist=None, do_det_eff=True, do_deadtime=True,
 
     return data
 
+
+@cache
+@module
+def SuperLoadAndSortSANS(filelist=None, do_det_eff=True, do_deadtime=True,
+                         deadtime=3.4e-6, do_mon_norm=True, do_atten_correct=True, mon0=1e8,
+                         check_timestamps=True, subsort="sample.labl", add_scattering=True,
+                         trans_sort="run.configuration"):
+    """
+    loads data files into SansData objects, performs common reduction steps, and sorts the
+    data into the different measurement types (SuperLoadSANS followed by autosort)
+
+    **Inputs**
+
+    filelist (fileinfo[]): Files to open.
+
+    do_det_eff {Detector efficiency corr.} (bool): correct detector efficiency
+
+    do_deadtime {Dead time corr.} (bool): correct for detector efficiency drop due to detector dead time
+
+    deadtime {Dead time value} (float): value of the dead time in the calculation above
+
+    do_atten_correct {Attenuation correction} (bool): correct intensity for the attenuators in the beam
+
+    do_mon_norm {Monitor normalization} (bool): normalize data to a provided monitor value
+
+    mon0 (float): provided monitor
+
+    check_timestamps (bool): verify that timestamps on file match request
+
+    subsort (str): key on which to order subitems within output lists
+
+    add_scattering {Add sample scatterings together} (bool): Add sample scatterings, within
+    group defined by subsort key
+
+    trans_sort (str): key on which to bundle open beam transmission files within output lists
+
+    **Returns**
+
+    sample_scatt (sans2d[]): Sample Scattering
+
+    blocked_beam (sans2d[]): Blocked Beam
+
+    empty_scatt (sans2d[]): Empty Cell Scattering
+
+    sample_trans (sans2d[]): Sample Transmission
+
+    empty_trans (sans2d[]): Empty Cell Transmission
+
+    open_beam_absolute (sans2d[]): Open Beam Transmission used for absolute scaling calculations
+
+    open_beam_trans (sans2d[]): Open Beam Transmission used for transmission calculations
+
+    | 2026-12-15 Jeff Krzywon combined SuperLoadSANS and autosort
+    """
+    data = SuperLoadSANS(filelist, do_det_eff=do_det_eff, do_deadtime=do_deadtime, deadtime=deadtime,
+                         do_mon_norm=do_mon_norm, do_atten_correct=do_atten_correct, mon0=mon0,
+                         check_timestamps=check_timestamps)
+    return autosort(data, subsort=subsort, add_scattering=add_scattering, trans_sort=trans_sort)
+
 def get_index(t, x):
     if (x == "" or x == None):
         return None
