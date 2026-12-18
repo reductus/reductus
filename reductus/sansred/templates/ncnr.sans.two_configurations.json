@@ -1,0 +1,207 @@
+{
+  "modules": [
+    {
+      "x": 10,
+      "title": "Load Data Config 1",
+      "module": "ncnr.sans.SuperLoadAndSortSANS",
+      "y": 5,
+      "text_width": 159
+    },
+    {
+      "x": 250,
+      "title": "Calculate Configuration 1",
+      "module": "ncnr.sans.single_configuration",
+      "config": {
+        "auto_box": true
+      },
+      "y": 5,
+      "text_width": 205
+    },
+    {
+      "x": 280,
+      "title": "Load Data Config 2",
+      "module": "ncnr.sans.SuperLoadAndSortSANS",
+      "y": 65,
+      "text_width": 159
+    },
+    {
+      "x": 520,
+      "title": "Calculate Configuration 2",
+      "module": "ncnr.sans.single_configuration",
+      "config": {
+        "auto_box": true
+      },
+      "y": 65,
+      "text_width": 205
+    },
+    {
+      "x": 780,
+      "title": "Sort and Combine Configurations",
+      "module": "ncnr.sans.sort_n_data_sets",
+      "y": 5,
+      "text_width": 247
+    }
+  ],
+  "wires": [
+    {
+      "source": [
+        0,
+        "sample_scatt"
+      ],
+      "target": [
+        1,
+        "sample_scatt"
+      ]
+    },
+    {
+      "source": [
+        0,
+        "blocked_beam"
+      ],
+      "target": [
+        1,
+        "blocked_beam"
+      ]
+    },
+    {
+      "source": [
+        0,
+        "empty_scatt"
+      ],
+      "target": [
+        1,
+        "empty_scatt"
+      ]
+    },
+    {
+      "source": [
+        0,
+        "sample_trans"
+      ],
+      "target": [
+        1,
+        "sample_trans"
+      ]
+    },
+    {
+      "source": [
+        0,
+        "empty_trans"
+      ],
+      "target": [
+        1,
+        "empty_trans"
+      ]
+    },
+    {
+      "source": [
+        0,
+        "open_beam_absolute"
+      ],
+      "target": [
+        1,
+        "open_beam_absolute"
+      ]
+    },
+    {
+      "source": [
+        0,
+        "open_beam_trans"
+      ],
+      "target": [
+        1,
+        "open_beam_trans"
+      ]
+    },
+    {
+      "source": [
+        2,
+        "sample_scatt"
+      ],
+      "target": [
+        3,
+        "sample_scatt"
+      ]
+    },
+    {
+      "source": [
+        2,
+        "blocked_beam"
+      ],
+      "target": [
+        3,
+        "blocked_beam"
+      ]
+    },
+    {
+      "source": [
+        2,
+        "empty_scatt"
+      ],
+      "target": [
+        3,
+        "empty_scatt"
+      ]
+    },
+    {
+      "source": [
+        2,
+        "sample_trans"
+      ],
+      "target": [
+        3,
+        "sample_trans"
+      ]
+    },
+    {
+      "source": [
+        2,
+        "empty_trans"
+      ],
+      "target": [
+        3,
+        "empty_trans"
+      ]
+    },
+    {
+      "source": [
+        2,
+        "open_beam_absolute"
+      ],
+      "target": [
+        3,
+        "open_beam_absolute"
+      ]
+    },
+    {
+      "source": [
+        2,
+        "open_beam_trans"
+      ],
+      "target": [
+        3,
+        "open_beam_trans"
+      ]
+    },
+    {
+      "source": [
+        1,
+        "output"
+      ],
+      "target": [
+        4,
+        "data"
+      ]
+    },
+    {
+      "source": [
+        3,
+        "output"
+      ],
+      "target": [
+        4,
+        "data"
+      ]
+    }
+  ]
+}
