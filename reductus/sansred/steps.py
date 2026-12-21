@@ -30,7 +30,7 @@ class ModuleNames(StrEnum):
 
 
 @cache
-@module
+@module(ModuleNames.FILE_LOADING)
 def LoadDIV(filelist=None, variance=0.0001):
     """
     loads a DIV file (VAX or NeXuS format) into a SansData obj and returns that.
@@ -81,7 +81,7 @@ def LoadDIV(filelist=None, variance=0.0001):
 
 
 @cache
-@module
+@module(ModuleNames.FILE_LOADING)
 def LoadRawSANS(filelist=None, check_timestamps=True):
     """
     loads a data file into a RawSansData obj and returns that.
@@ -128,8 +128,9 @@ def LoadRawSANS(filelist=None, check_timestamps=True):
 
     return data
 
+
 @cache
-@module
+@module(ModuleNames.DATA_OPERATIONS)
 def patch(data, patches=None):
     """
     loads a data file into a VSansData obj and returns that.
@@ -160,8 +161,9 @@ def patch(data, patches=None):
 
     return data
 
+
 @cache
-@module
+@module(ModuleNames.FILE_LOADING)
 def autosort(rawdata, subsort="sample.labl", add_scattering=True, trans_sort="run.configuration"):
     """
     redirects a batch of files to different outputs based on metadata in the files
@@ -256,7 +258,7 @@ def autosort(rawdata, subsort="sample.labl", add_scattering=True, trans_sort="ru
 
 
 @cache
-@module
+@module(ModuleNames.FILE_LOADING)
 def LoadSANS(filelist=None, flip=False, transpose=False, check_timestamps=True):
     """
     loads a data file into a SansData obj and returns that.
@@ -288,7 +290,7 @@ def LoadSANS(filelist=None, flip=False, transpose=False, check_timestamps=True):
 
 
 @cache
-@module
+@module(ModuleNames.CALCULATIONS)
 def PixelsToQ(data, beam_center=[None,None], correct_solid_angle=True):
     """
     generate a q_map for sansdata. Each pixel will have 4 values: (qx, qy, q, theta)
@@ -389,8 +391,9 @@ def PixelsToQ(data, beam_center=[None,None], correct_solid_angle=True):
     calculateMeanQ(res)
     return res
 
+
 @cache
-@module
+@module("Averaging")
 def circular_av(data):
     """
     Using a circular average, it converts data to 1D (Q vs. I)
@@ -490,7 +493,7 @@ def circular_av(data):
 MIN_INTENSITY = 1e-10
 
 @nocache
-@module
+@module(ModuleNames.AVERAGING)
 def circular_av_new(data_sets, q_min=None, q_max=None, q_step=None, mask=None, dQ_method='none', bin_method='IGOR', bin_width=1):
     """
     Using a circular average, it converts data to 1D (Q vs. I)
@@ -593,7 +596,7 @@ def circular_av_new(data_sets, q_min=None, q_max=None, q_step=None, mask=None, d
 
 
 @cache
-@module
+@module(ModuleNames.AVERAGING)
 def sector_cut(data, sector=[0.0, 90.0], mirror=True):
     """
     Using annular averging, it converts data to 1D (Q vs. I)
@@ -698,7 +701,7 @@ def sector_cut(data, sector=[0.0, 90.0], mirror=True):
     return nominal_output, mean_output
 
 
-@module
+@module(ModuleNames.DATA_OPERATIONS)
 def rescale_1d(data, scale=1.0, dscale=0.0):
     """
     Multiply 1d data by a scale factor
@@ -725,7 +728,7 @@ def rescale_1d(data, scale=1.0, dscale=0.0):
     return data
 
 
-@module
+@module(ModuleNames.DATA_OPERATIONS)
 def shift_1d(data, shift=1.0, dshift=0.0):
     """
     Shift 1d data by a scale factor
@@ -751,7 +754,7 @@ def shift_1d(data, shift=1.0, dshift=0.0):
     return data
 
 
-@module
+@module(ModuleNames.CALCULATIONS)
 def correct_detector_efficiency(sansdata):
     """
     Given a SansData object, corrects for the efficiency of the detection process
@@ -811,6 +814,7 @@ def correct_detector_efficiency(sansdata):
 
 
 
+@module(ModuleNames.CALCULATIONS)
 def correct_large_angle_transmission(sansdata, trans, align_by="none"):
     """
     Correct for the longer path length through the sample at large
@@ -864,7 +868,7 @@ def correct_large_angle_transmission(sansdata, trans, align_by="none"):
     return output
 
 
-@module
+@module(ModuleNames.DATA_OPERATIONS)
 def correct_dead_time(sansdata, deadtime=1.0e-6):
     """
     Correct for the detector recovery time after each detected event
@@ -898,7 +902,8 @@ def correct_dead_time(sansdata, deadtime=1.0e-6):
     result.data *= dscale
     return result
 
-@module
+
+@module(ModuleNames.DATA_OPERATIONS)
 def monitor_normalize(sansdata, mon0=1e8):
     """"
     Given a SansData object, normalize the data to the provided monitor
@@ -928,7 +933,8 @@ def monitor_normalize(sansdata, mon0=1e8):
         res.metadata['run.detcnt'] = res.metadata['run.detcnt']*mon0/monitor
     return res
 
-@module
+
+@module(ModuleNames.CALCULATIONS)
 def generate_transmission(in_beam, empty_beam, integration_box=[55, 74, 53, 72], align_by="run.configuration", auto_integrate=True, margin=5):
     """
     To calculate the transmission, we integrate the intensity in a box
@@ -980,6 +986,7 @@ def generate_transmission(in_beam, empty_beam, integration_box=[55, 74, 53, 72],
         return output
 
 
+@module(ModuleNames.DATA_OPERATIONS)
 def subtract(subtrahend, minuend, align_by='run.configuration'):
     """
     Algebraic subtraction of datasets pixel by pixel
@@ -1013,7 +1020,8 @@ def subtract(subtrahend, minuend, align_by='run.configuration'):
     else:
         return [(s - m) for s,m in itertools.zip_longest(subtrahend, minuend, fillvalue=0.0)]
 
-@module
+
+@module(ModuleNames.DATA_OPERATIONS)
 def product(data, factor_param, align_by="none"):
     """
     Algebraic multiplication of dataset
@@ -1058,7 +1066,8 @@ def product(data, factor_param, align_by="none"):
     else:
         return [d * Uncertainty(f.params.get('factor', 1.0), f.params.get('factor_variance', 0.0)) for d,f in zip(data, factor_param)]
 
-@module
+
+@module(ModuleNames.DATA_OPERATIONS)
 def divide(data, factor_param):
     """
     Algebraic multiplication of dataset
@@ -1082,7 +1091,7 @@ def divide(data, factor_param):
 
 
 @cache
-@module
+@module(ModuleNames.DATA_OPERATIONS)
 def correct_detector_sensitivity(sansdata, sensitivity):
     """"
     Given a SansData object and an sensitivity map generated from a div,
@@ -1110,7 +1119,7 @@ def correct_detector_sensitivity(sansdata, sensitivity):
 
 
 @cache
-@module
+@module(ModuleNames.DATA_OPERATIONS)
 def correct_attenuation(sample, instrument="NG7"):
     """
     Divide by the attenuation factor from the lookup tables for the instrument
@@ -1133,7 +1142,7 @@ def correct_attenuation(sample, instrument="NG7"):
 
 
 @cache
-@module
+@module(ModuleNames.CALCULATIONS)
 def absolute_scaling(empty, sample, Tsam, div, instrument="NG7", integration_box=[55, 74, 53, 72], auto_box=True, margin=5):
     """
     Calculate absolute scaling
@@ -1245,8 +1254,9 @@ def absolute_scaling(empty, sample, Tsam, div, instrument="NG7", integration_box
     #------------------------------------
     return ABS, Parameters(params)
 
+
 @cache
-@module
+@module(ModuleNames.DATA_OPERATIONS)
 def patchData(data1, data2, xmin=55, xmax=74, ymin=53, ymax=72):
     """
     Copies data from data2 to data1 within the defined patch region
@@ -1277,8 +1287,9 @@ def patchData(data1, data2, xmin=55, xmax=74, ymin=53, ymax=72):
     output.data[patch_slice] = data2.data[patch_slice]
     return output
 
+
 @cache
-@module
+@module(ModuleNames.DATA_OPERATIONS)
 def addSimple(data):
     """
     Naive addition of counts and monitor from different datasets,
@@ -1323,7 +1334,7 @@ def addSimple(data):
     return output
 
 
-@module
+@module(ModuleNames.DATA_OPERATIONS)
 def groupAddData(data, group_by="run.configuration,sample.description"):
     """
     Addition of counts and monitor from different datasets,
@@ -1360,8 +1371,9 @@ def groupAddData(data, group_by="run.configuration,sample.description"):
     output = [addSimple(g) for g in groups.values()]
     return output
 
+
 @cache
-@module
+@module(ModuleNames.CALCULATIONS)
 def makeDIV(data1, data2, patchbox=(55, 74, 53, 72)):
     """
     Use data2 to patch the beamstop from data1 within the defined box, then
@@ -1391,7 +1403,8 @@ def makeDIV(data1, data2, patchbox=(55, 74, 53, 72)):
 
     return DIV
 
-@module
+
+@module(ModuleNames.DATA_OPERATIONS)
 def radialToCylindrical(data, theta_offset = 0.0, oversample_th = 2.0, oversample_r = 2.0):
     """
     Convert radial data to cylindrical coordinates
@@ -1453,7 +1466,8 @@ def radialToCylindrical(data, theta_offset = 0.0, oversample_th = 2.0, oversampl
 
     return output, mask
 
-@module
+
+@module(ModuleNames.AVERAGING)
 def sliceData(data, slicebox=[None,None,None,None]):
     """
     Sum 2d data along both axes and return 1d datasets
@@ -1516,8 +1530,9 @@ def sliceData(data, slicebox=[None,None,None,None]):
                         
     return x_output, y_output
 
+
 @nocache
-@module
+@module(ModuleNames.POLARIZED_BEAM)
 def transmissionDecay(data, slicebox=[None,None,None,None], autosort=True):
     """
     Sum 2d data along in the box and return intensity vs time
@@ -1573,7 +1588,7 @@ def transmissionDecay(data, slicebox=[None,None,None,None], autosort=True):
 
     
 @cache
-@module
+@module(ModuleNames.FILE_LOADING)
 def SuperLoadSANS(filelist=None, do_det_eff=True, do_deadtime=True,
                   deadtime=1.0e-6, do_mon_norm=True, do_atten_correct=True, mon0=1e8,
                   check_timestamps=True):
@@ -1622,7 +1637,7 @@ def SuperLoadSANS(filelist=None, do_det_eff=True, do_deadtime=True,
 
 
 @cache
-@module
+@module(ModuleNames.FILE_LOADING)
 def SuperLoadAndSortSANS(filelist=None, do_det_eff=True, do_deadtime=True,
                          deadtime=3.4e-6, do_mon_norm=True, do_atten_correct=True, mon0=1e8,
                          check_timestamps=True, subsort="sample.labl", add_scattering=True,
@@ -1680,6 +1695,7 @@ def SuperLoadAndSortSANS(filelist=None, do_det_eff=True, do_deadtime=True,
     return autosort(data, subsort=subsort, add_scattering=add_scattering, trans_sort=trans_sort)
 
 
+@module(ModuleNames.AVERAGING)
 def single_configuration(
         sample_scatt, blocked_beam, empty_scatt, sample_trans, empty_trans, open_beam_absolute, open_beam_trans,
         filelist=None, view_step=11, view_output="Circular Averaged Data (Unmasked)", mask=None):
@@ -1834,7 +1850,7 @@ def single_configuration(
     return data_list
 
 
-@module
+@module(ModuleNames.POST_PROCESSING)
 def scale_to_data(data_to_scale: SansIQData | Sans1dData, data_to_scale_by: SansIQData | Sans1dData) -> SansIQData | Sans1dData:
     """Scale a data set relative to another data set.
 
@@ -1857,7 +1873,7 @@ def scale_to_data(data_to_scale: SansIQData | Sans1dData, data_to_scale_by: Sans
     return new_data
 
 
-@module
+@module(ModuleNames.POST_PROCESSING)
 def scale_by_factor(data_to_scale: SansIQData | Sans1dData, scaling_factor: float = 1.0) -> SansIQData | Sans1dData:
     """Scale a data set relative to another data set.
 
@@ -1877,7 +1893,7 @@ def scale_by_factor(data_to_scale: SansIQData | Sans1dData, scaling_factor: floa
     return new_data
 
 
-@module
+@module(ModuleNames.POST_PROCESSING)
 def shift_to_data(data_to_shift: SansIQData | Sans1dData, data_to_shift_to: SansIQData | Sans1dData) -> SansIQData | Sans1dData:
     """Scale a data set relative to another data set.
 
@@ -1903,7 +1919,7 @@ def shift_to_data(data_to_shift: SansIQData | Sans1dData, data_to_shift_to: Sans
     return new_data
 
 
-@module
+@module(ModuleNames.POST_PROCESSING)
 def shift_by_factor(data_to_shift: SansIQData | Sans1dData, shifting_factor: float = 0.0) -> SansIQData | Sans1dData:
     """Scale a data set relative to another data set.
 
@@ -1923,7 +1939,7 @@ def shift_by_factor(data_to_shift: SansIQData | Sans1dData, shifting_factor: flo
     return new_data
 
 
-@module
+@module(ModuleNames.POST_PROCESSING)
 def mask_1d_data(data: list[SansIQData | Sans1dData],
                  mask_indices: list[list[int]] | list[int] | None = None) -> list[SansIQData | Sans1dData]:
     """
@@ -1965,7 +1981,7 @@ def mask_1d_data(data: list[SansIQData | Sans1dData],
     return returns
 
 
-@module
+@module(ModuleNames.POST_PROCESSING)
 def sort_n_data_sets(data: list[SansIQData], align_by: str | None = None) -> list[SansIQData]:
     """A module that allows the user to combine multiple reduced 1D data sets together. This is a similar process to the
     NSORT function in the Igor Pro macros. This will optionally scale each data set by a defined amount and then exclude
@@ -2008,6 +2024,7 @@ def sort_n_data_sets(data: list[SansIQData], align_by: str | None = None) -> lis
     return list(sorted_data.values())
 
 
+@module(ModuleNames.DATA_OPERATIONS)
 def view_metadata(data) -> list:
     """View the file metadata dictionary.
 
