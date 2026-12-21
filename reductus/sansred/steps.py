@@ -1069,6 +1069,9 @@ def _circular_average_igor(data, mask, bin_width=1):
     return Q, I, sigave, ncells, ddr, (bins, w_sub, p_sub)
 
 
+# Smallest intensity allowed in the IGOR circular average; keeps points visible on log plots
+MIN_INTENSITY = 1e-10
+
 @nocache
 @module
 def circular_av_new(data_sets, q_min=None, q_max=None, q_step=None, mask=None, dQ_method='none', bin_method='IGOR', bin_width=1):
@@ -1121,7 +1124,7 @@ def circular_av_new(data_sets, q_min=None, q_max=None, q_step=None, mask=None, d
         mask = np.asarray(mask, dtype=bool) if mask is not None else None
         if mask is None:
             # If no mask is sent, remove the outer 2 pixels from the circular average
-            mask = np.zeros_like(data, dtype=bool)
+            mask = np.zeros(data.data.x.shape, dtype=bool)
             mask[3:-3, 3:-3] = True
 
         # calculate the change in q that corresponds to a change in pixel of 1
@@ -1151,6 +1154,9 @@ def circular_av_new(data_sets, q_min=None, q_max=None, q_step=None, mask=None, d
         else:
             Q, I, I_var, Q_mean, Q_mean_error, ShadowFactor = _circular_average_oversampled(
                 data, mask, q_min=q_min, q_max=q_max, q_step=q_step, dQ_method=dQ_method)
+
+        # Zero or negative intensities (including empty annuli) cannot be shown on a log plot
+        I = np.where(I > 0, I, MIN_INTENSITY)
 
         nominal_output_x = Sans1dData(Q, I, dx=Q_mean_error, dv=I_var, xlabel="Q", vlabel="I",
                             xunits="inv. A", vunits="neutrons")
@@ -2480,6 +2486,65 @@ def SuperLoadSANS(filelist=None, do_det_eff=True, do_deadtime=True,
 
     return data
 
+
+@cache
+@module
+def SuperLoadAndSortSANS(filelist=None, do_det_eff=True, do_deadtime=True,
+                         deadtime=3.4e-6, do_mon_norm=True, do_atten_correct=True, mon0=1e8,
+                         check_timestamps=True, subsort="sample.labl", add_scattering=True,
+                         trans_sort="run.configuration"):
+    """
+    loads data files into SansData objects, performs common reduction steps, and sorts the
+    data into the different measurement types (SuperLoadSANS followed by autosort)
+
+    **Inputs**
+
+    filelist (fileinfo[]): Files to open.
+
+    do_det_eff {Detector efficiency corr.} (bool): correct detector efficiency
+
+    do_deadtime {Dead time corr.} (bool): correct for detector efficiency drop due to detector dead time
+
+    deadtime {Dead time value} (float): value of the dead time in the calculation above
+
+    do_atten_correct {Attenuation correction} (bool): correct intensity for the attenuators in the beam
+
+    do_mon_norm {Monitor normalization} (bool): normalize data to a provided monitor value
+
+    mon0 (float): provided monitor
+
+    check_timestamps (bool): verify that timestamps on file match request
+
+    subsort (str): key on which to order subitems within output lists
+
+    add_scattering {Add sample scatterings together} (bool): Add sample scatterings, within
+    group defined by subsort key
+
+    trans_sort (str): key on which to bundle open beam transmission files within output lists
+
+    **Returns**
+
+    sample_scatt (sans2d[]): Sample Scattering
+
+    blocked_beam (sans2d[]): Blocked Beam
+
+    empty_scatt (sans2d[]): Empty Cell Scattering
+
+    sample_trans (sans2d[]): Sample Transmission
+
+    empty_trans (sans2d[]): Empty Cell Transmission
+
+    open_beam_absolute (sans2d[]): Open Beam Transmission used for absolute scaling calculations
+
+    open_beam_trans (sans2d[]): Open Beam Transmission used for transmission calculations
+
+    | 2026-12-15 Jeff Krzywon combined SuperLoadSANS and autosort
+    """
+    data = SuperLoadSANS(filelist, do_det_eff=do_det_eff, do_deadtime=do_deadtime, deadtime=deadtime,
+                         do_mon_norm=do_mon_norm, do_atten_correct=do_atten_correct, mon0=mon0,
+                         check_timestamps=check_timestamps)
+    return autosort(data, subsort=subsort, add_scattering=add_scattering, trans_sort=trans_sort)
+
 def get_index(t, x):
     if (x == "" or x == None):
         return None
@@ -2519,24 +2584,33 @@ def getPoissonUncertainty(y):
 
 @module
 def single_configuration(
-        filelist=None, view_step=13, view_output="Circular Averaged Data (Unmasked)", add_scatt=False, add_keyword='sample.labl', mask=None):
+        sample_scatt, blocked_beam, empty_scatt, sample_trans, empty_trans, open_beam_absolute, open_beam_trans,
+        filelist=None, view_step=11, view_output="Circular Averaged Data (Unmasked)", mask=None):
     """Single module to handle all data reduction for a single configuration in a single shot
 
     **Inputs**
 
-    filelist (fileinfo[]): All data files required to reduce files at a single configuration.
+    sample_scatt (sans2d[]): Sample Scattering from SuperLoadAndSortSANS
+
+    blocked_beam (sans2d[]): Blocked Beam from SuperLoadAndSortSANS
+
+    empty_scatt (sans2d[]): Empty Cell Scattering from SuperLoadAndSortSANS
+
+    sample_trans (sans2d[]): Sample Transmission from SuperLoadAndSortSANS
+
+    empty_trans (sans2d[]): Empty Cell Transmission from SuperLoadAndSortSANS
+
+    open_beam_absolute (sans2d[]): Open Beam Transmission used for absolute scaling calculations from SuperLoadAndSortSANS
+
+    open_beam_trans (sans2d[]): Open Beam Transmission used for transmission calculations from SuperLoadAndSortSANS
+
+    filelist (fileinfo[]): Detector sensitivity (DIV) and mask files used to reduce the data at this configuration.
 
     view_step {Reduction step} (int): Walk through each step of the reduction process to see the progress. A future update will remove this in favor
-        of a final report showing the entire reduction process. Currently, there steps 0 through 13 are available.
+        of a final report showing the entire reduction process. Currently, there steps 0 through 11 are available.
 
-    view_output {Display} (opt:Raw Data|Transmission Values|Absolute Scaling of 2D Data|2D Q Space|Circular Averaged Data (Unmasked)|Circular Averaged Data (Masked)|Other):
+    view_output {Display} (opt:Transmission Values|Absolute Scaling of 2D Data|2D Q Space|Circular Averaged Data (Unmasked)|Circular Averaged Data (Masked)|Other):
         What data would you like displayed?
-
-    add_scatt {Should scattering files be added together?} (bool): Should scattering files that share a metadata node
-        be added together?
-
-    add_keyword {Metadata node for adding data together} (opt:det.des_dis|sample.labl|sample.temp|adam.voltage): If scattering files should be added together,
-        what should the data have in common for adding.
 
     mask {The number of points to remove from the data} (range:x): Enter the number of points to trim from each end of the data.
         e.g. 0 and 1 will take a single point from the high-q region of the reduced data. Defaults to the entire range
@@ -2548,21 +2622,13 @@ def single_configuration(
     | 2026-04-24 Jeff Krzywon initial implementation
     | 2026-05-28 Jeff Krzywon API changes
     | 2026-10-20 Jeff Krzywon match IGOR: monitor normalization, attenuation, detector efficiency and large-angle T
+    | 2026-12-15 Jeff Krzywon loading and sorting moved to SuperLoadAndSortSANS; sorted data are now inputs
     """
     template_def = {
         "name": "loader_template",
         "description": "SANS compact reduction",
         "modules":
         [
-            {"x": 10, "y": 5, "title": "Raw Data", "module": "ncnr.sans.SuperLoadSANS",
-                "config": {
-                    "filelist": [], "do_det_eff": True, "do_deadtime": True, "deadtime": 3.4e-6,
-                    "do_mon_norm": True, "do_atten_correct": True, "mon0": 1e8, "check_timestamps": True
-                }
-             },
-            {"x": 10, "y": 65, "title": "Sorted Data", "module": "ncnr.sans.autosort",
-                "config": {"filelist": [], "subsort": add_keyword, "add_scattering": add_scatt}
-            },
             {"x": 200, "y": 5, "title": "BB Subtract from Sample", "module": "ncnr.sans.subtract"},
             {"x": 200, "y": 65, "title": "BB Subtract from Empty Cell", "module": "ncnr.sans.subtract"},
             {"x": 200, "y": 155, "title": "Empty Transmission", "module": "ncnr.sans.generate_transmission",
@@ -2599,36 +2665,24 @@ def single_configuration(
         ],
         "wires":
         [
-            {"source": [0, "output"], "target": [1, "rawdata"]},
             # IGOR applies the large-angle transmission correction to SAM and EMP
             # (with their own transmissions), but not to BGD, before subtracting
-            {"source": [1, "sample_scatt"], "target": [15, "sansdata"]},
-            {"source": [5, "output"], "target": [15, "trans"]},
-            {"source": [15, "output"], "target": [2, "subtrahend"]},
-            {"source": [1, "blocked_beam"], "target": [2, "minuend"]},
-            {"source": [1, "blocked_beam"], "target": [3, "minuend"]},
-            {"source": [1, "empty_trans"], "target": [14, "in_beam"]},
-            {"source": [1, "open_beam_trans"], "target": [14, "empty_beam"]},
-            {"source": [1, "empty_scatt"], "target": [16, "sansdata"]},
-            {"source": [14, "output"], "target": [16, "trans"]},
-            {"source": [16, "output"], "target": [3, "subtrahend"]},
-            {"source": [1, "sample_trans"], "target": [4, "in_beam"]},
-            {"source": [1, "empty_trans"], "target": [4, "empty_beam"]},
-            {"source": [1, "sample_trans"], "target": [5, "in_beam"]},
-            {"source": [1, "open_beam_trans"], "target": [5, "empty_beam"]},
-            {"source": [3, "output"], "target": [6, "data"]},
-            {"source": [4, "output"], "target": [6, "factor_param"]},
-            {"source": [2, "output"], "target": [7, "subtrahend"]},
-            {"source": [6, "output"], "target": [7, "minuend"]},
-            {"source": [7, "output"], "target": [9, "sansdata"]},
-            {"source": [8, "output"], "target": [9, "sensitivity"]},
-            {"source": [1, "open_beam_absolute"], "target": [10, "empty"]},
-            {"source": [5, "output"], "target": [10, "Tsam"]},
-            {"source": [8, "output"], "target": [10, "div"]},
-            {"source": [9, "output"], "target": [10, "sample"]},
+            {"source": [0, "output"], "target": [5, "subtrahend"]},
+            {"source": [1, "output"], "target": [4, "data"]},
+            {"source": [2, "output"], "target": [4, "factor_param"]},
+            {"source": [3, "output"], "target": [8, "Tsam"]},
+            {"source": [3, "output"], "target": [13, "trans"]},
+            {"source": [4, "output"], "target": [5, "minuend"]},
+            {"source": [5, "output"], "target": [7, "sansdata"]},
+            {"source": [6, "output"], "target": [7, "sensitivity"]},
+            {"source": [6, "output"], "target": [8, "div"]},
+            {"source": [7, "output"], "target": [8, "sample"]},
+            {"source": [8, "output"], "target": [9, "data"]},
+            {"source": [9, "output"], "target": [10, "data_sets"]},
             {"source": [10, "output"], "target": [11, "data"]},
-            {"source": [11, "output"], "target": [12, "data_sets"]},
-            {"source": [12, "output"], "target": [13, "data"]},
+            {"source": [12, "output"], "target": [14, "trans"]},
+            {"source": [13, "output"], "target": [0, "subtrahend"]},
+            {"source": [14, "output"], "target": [1, "subtrahend"]},
         ],
         "instrument": "ncnr.sans",
         "version": "1.0"
@@ -2636,23 +2690,34 @@ def single_configuration(
 
     template = Template(**template_def)
 
+    filelist = filelist or []
     div_files = [f for f in filelist if
-                 re.search("((DIV|div)(.(h5|hdf5|hdf))?)$", f['path']) is not None] if filelist else []
+                 re.search("((DIV|div)(.(h5|hdf5|hdf))?)$", f['path']) is not None]
     mask_files = [f for f in filelist if
-                  re.search("((MASK|mask)(.(h5|hdf5|hdf))?)$", f['path']) is not None] if filelist else []
-    # Remove div and mask files from the main filelist
-    filelist = [f for f in filelist if f not in div_files and f not in mask_files]
+                  re.search("((MASK|mask)(.(h5|hdf5|hdf))?)$", f['path']) is not None]
 
     # Create a singular mask using all mask files available
     mask_data = _load_masks(mask_files)
     if len(mask_data):
         mask_array = np.zeros_like(mask_data[0].data.q, dtype=bool)
-        for mask in mask_data:
-            mask_array = np.logical_or(mask_array, mask.data)
+        for mask_i in mask_data:
+            mask_array = np.logical_or(mask_array, mask_i.data)
     else:
         mask_array = None
 
-    config = {"0": {"filelist": filelist}, "8": {"filelist": div_files}, "11": {"mask": mask_array}}
+    config = {"6": {"filelist": div_files}, "9": {"mask": mask_array}}
+
+    # Sorted data are supplied directly to the unwired input terminals of the template nodes, by node number
+    external_inputs = {
+        "0": {"minuend": blocked_beam},
+        "1": {"minuend": blocked_beam},
+        "2": {"in_beam": sample_trans, "empty_beam": empty_trans},
+        "3": {"in_beam": sample_trans, "empty_beam": open_beam_trans},
+        "8": {"empty": open_beam_absolute},
+        "12": {"in_beam": empty_trans, "empty_beam": open_beam_trans},
+        "13": {"sansdata": sample_scatt},
+        "14": {"sansdata": empty_scatt},
+    }
     terminal_id = "output"
 
     output_lookup_table = {value.get("title", "None"):i for i, value in enumerate(template_def.get('modules', [{}]))}
@@ -2663,12 +2728,11 @@ def single_configuration(
                 view_step = int(view_step)
             except ValueError:
                 view_step = 0
-            terminal_id = "sample_scatt" if view_step == 1 else "output"
         case _:
             view_step = output_lookup_table[view_output]
 
     target = (view_step, terminal_id) if view_step >= 0 else (None, None)
-    results = process_template(template, config, target=target)
+    results = process_template(template, config, target=target, external_inputs=external_inputs)
     data_list = results.values
     return data_list
 
