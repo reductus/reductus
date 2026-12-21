@@ -1,5 +1,5 @@
 from reductus.dataflow import core as df
-from reductus.dataflow.automod import make_modules
+from reductus.dataflow.automod import make_modules, get_modules
 
 from . import steps
 from . import templates
@@ -9,7 +9,7 @@ INSTRUMENT = "ncnr.sans"
 
 def define_instrument():
     # Define modules
-    modules = make_modules(steps.ALL_ACTIONS, prefix=INSTRUMENT+'.')
+    modules = make_modules(get_modules(steps), prefix=INSTRUMENT+'.')
 
     # Define data types
     sansraw = df.DataType(INSTRUMENT+".raw", RawSANSData)

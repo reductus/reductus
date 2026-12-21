@@ -12,8 +12,7 @@ from copy import copy, deepcopy
 from io import BytesIO
 from collections import OrderedDict
 
-import numpy as np
-
+from reductus.dataflow.automod import cache, nocache, module
 from reductus.dataflow.calc import process_template
 from reductus.dataflow.core import Template
 from reductus.dataflow.lib.uncertainty import Uncertainty
@@ -25,42 +24,6 @@ ALL_ACTIONS = []
 IGNORE_CORNER_PIXELS = True
 
 
-def cache(action):
-    """
-    Decorator which adds the *cached* attribute to the function.
-
-    Use *@cache* to force caching to always occur (for example, when
-    the function references remote resources, vastly reduces memory, or is
-    expensive to compute.  Use *@nocache* when debugging a function
-    so that it will be recomputed each time regardless of whether or not it
-    is seen again.
-    """
-    action.cached = True
-    return action
-
-def nocache(action):
-    """
-    Decorator which adds the *cached* attribute to the function.
-
-    Use *@cache* to force caching to always occur (for example, when
-    the function references remote resources, vastly reduces memory, or is
-    expensive to compute.  Use *@nocache* when debugging a function
-    so that it will be recomputed each time regardless of whether or not it
-    is seen again.
-    """
-    action.cached = False
-    return action
-
-def module(action):
-    """
-    Decorator which records the action in *ALL_ACTIONS*.
-
-    This just collects the action, it does not otherwise modify it.
-    """
-    ALL_ACTIONS.append(action)
-
-    # This is a decorator, so return the original function
-    return action
 
 #################
 # Loader stuff
