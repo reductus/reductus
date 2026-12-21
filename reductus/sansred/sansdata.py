@@ -188,6 +188,18 @@ class SansData:
         metadata.update(_toDictItem(self.metadata, convert_bytes=True))
         return metadata
 
+    @exports_text(name="column")
+    def to_column_text(self):
+        return export_to_ascii(self)
+
+    @exports_text(name="csv")
+    def to_csv(self):
+        return export_to_csv(self)
+
+    @exports_HDF5(name="NXcanSAS")
+    def to_NXcanSAS(self):
+        return export_to_nxcansas(self)
+
 
 class Sans1dData:
     properties = ['x', 'v', 'dx', 'dv', 'xlabel', 'vlabel', 'xunits', 'vunits', 'xscale', 'vscale', 'metadata', 'fit_function']
