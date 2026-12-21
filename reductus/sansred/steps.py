@@ -7,8 +7,7 @@ Set of reduction steps for SANS reduction.
 
 import re
 from copy import copy, deepcopy
-from io import BytesIO
-from collections import OrderedDict
+from enum import StrEnum, auto
 
 from reductus.dataflow.automod import cache, nocache, module
 from reductus.dataflow.calc import process_template
@@ -21,51 +20,13 @@ ALL_ACTIONS = []
 IGNORE_CORNER_PIXELS = True
 
 
-
-#################
-# Loader stuff
-#################
-
-def _is_hdf5(fid):
-    """Return True if the file object holds an HDF5 (NeXus) file, or a zipped one."""
-    head = fid.read(8)
-    fid.seek(0)
-    return head.startswith(b"\x89HDF") or head.startswith(b"PK")
-
-def _is_calibration_hdf5(fid, name, label, markers):
-    """
-    Return True if the file object is a NeXus (HDF5) calibration file of one kind.
-
-    NeXus DIV and MASK files have no distinguishing extension, so check for
-    ``label`` in the file name, then for any of ``markers`` in the descriptive
-    text stored in the file (e.g. "Sensitivity (DIV) created ...").
-    """
-    if not _is_hdf5(fid):
-        return False
-    if label in basename(name).upper():
-        return True
-    from reductus.dataflow.lib.h5_open import h5_open_zip
-    try:
-        f = h5_open_zip(name, fid)
-    except Exception:
-        return False
-    try:
-        for entry in f.values():
-            for key in ("title", "experiment_description", "sample/description", "sample/name"):
-                field = entry.get(key, None)
-                if field is None:
-                    continue
-                text = field[()]
-                if isinstance(text, bytes):
-                    text = text.decode("utf-8", "replace")
-                if any(marker in str(text) for marker in markers):
-                    return True
-        return False
-    except Exception:
-        return False
-    finally:
-        f.close()
-        fid.seek(0)
+class ModuleNames(StrEnum):
+    FILE_LOADING = auto()
+    DATA_OPERATIONS = auto()
+    CALCULATIONS = auto()
+    AVERAGING = auto()
+    POLARIZED_BEAM = auto()
+    POST_PROCESSING = auto()
 
 
 @cache
