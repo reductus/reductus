@@ -416,6 +416,11 @@ class SansIQData:
     def to_csv(self):
         return export_to_csv(self)
 
+    def get_metadata(self):
+        metadata = {}
+        metadata.update(_toDictItem(self.metadata, convert_bytes=True))
+        return metadata
+
     def append_1d_data_set(self, data):
         """Concatenate another data set with the existing one. The resulting data arrays will be sorted """
         # Create concatenated Q array
