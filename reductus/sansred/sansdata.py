@@ -188,9 +188,20 @@ class SansData:
         metadata.update(_toDictItem(self.metadata, convert_bytes=True))
         return metadata
 
+    @exports_text(name="column")
+    def to_column_text(self):
+        return export_to_ascii(self)
+
+    @exports_text(name="csv")
+    def to_csv(self):
+        return export_to_csv(self)
+
+    @exports_HDF5(name="NXcanSAS")
+    def to_NXcanSAS(self):
+        return export_to_nxcansas(self)
+
 
 class Sans1dData:
-    properties = ['x', 'v', 'dx', 'dv', 'xlabel', 'vlabel', 'xunits', 'vunits', 'xscale', 'vscale', 'metadata', 'fit_function']
 
     def __init__(self, x, v, dx=None, dv=None, xlabel="", vlabel="", xunits="", vunits="", xscale="linear", vscale="linear", metadata=None, fit_function=None):
         self.x = x
@@ -238,8 +249,7 @@ class Sans1dData:
         self._q_slice = slice(masked_points[0], masked_points[1])
 
     def to_dict(self):
-        props = dict([(p, getattr(self, p, None)) for p in self.properties])
-        return _toDictItem(props, convert_bytes=True)
+        return _toDictItem(self.metadata, convert_bytes=True)
 
     def get_plottable(self):
         label = "%s: %s" % (self.metadata['run.experimentScanID'], self.metadata['sample.labl'])
@@ -269,22 +279,7 @@ class Sans1dData:
 
     @exports_text(name="column")
     def to_column_text(self):
-        with BytesIO() as fid:
-            fid.write(_b("# %s\n" % json.dumps(_toDictItem(self.metadata, convert_bytes=True)).strip("{}")))
-            columns = {"columns": [self.xlabel, self.vlabel, "uncertainty", "resolution"]}
-            units = {"units": [self.xunits, self.vunits, self.vunits, self.xunits]}
-            fid.write(_b("# %s\n" % json.dumps(columns).strip("{}")))
-            fid.write(_b("# %s\n" % json.dumps(units).strip("{}")))
-            np.savetxt(fid, np.vstack([self.x, self.v, self.dv, self.dx]).T, fmt="%.10e")
-            fid.seek(0)
-            value = fid.read()
-
-        return {
-            "name": getattr(self, "name", "default_name"),
-            "entry": self.metadata.get("entry", "default_entry"),
-            "file_suffix": ".sans1d.dat",
-            "value": value.decode('utf-8'),
-        }
+        return export_to_ascii(self)
 
     @exports_HDF5(name="NXcanSAS")
     def to_NXcanSAS(self):
@@ -420,6 +415,11 @@ class SansIQData:
     @exports_text(name="csv")
     def to_csv(self):
         return export_to_csv(self)
+
+    def get_metadata(self):
+        metadata = {}
+        metadata.update(_toDictItem(self.metadata, convert_bytes=True))
+        return metadata
 
     def append_1d_data_set(self, data):
         """Concatenate another data set with the existing one. The resulting data arrays will be sorted """

@@ -78,6 +78,7 @@ def export_to_ascii(data, delimiter: str = " ", extension: str = ".txt") -> dict
         columns = [[], [], [], []]
 
     with io.StringIO() as fid:
+        fid.write(data.get_metadata() + "\n")
         fid.write(header + "\n")
         if len(columns[0]):
             np.savetxt(fid, np.vstack(columns).T, fmt="%.10e", delimiter=delimiter)
